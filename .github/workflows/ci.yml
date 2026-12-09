@@ -1,8 +1,7 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
+  push:            # every branch, so fixes are tested on Windows before they reach main
   pull_request:
 
 permissions:
