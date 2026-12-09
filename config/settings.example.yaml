@@ -1,0 +1,12 @@
+# Example settings. Copy to settings.yaml (git-ignored) and edit.
+workspace:
+  root: ../workspace        # relative to this file
+mandate:
+  initial_capital_eur: 400000
+  horizon_years: 20
+  etf_sleeve_weight: 0.80
+  stock_sleeve_weight: 0.20
+  base_currency: EUR
+  inflation_index: EA_HICP
+  rebalance_frequency: quarterly
+  default_tax_scenario: TAX-CUSTOM
