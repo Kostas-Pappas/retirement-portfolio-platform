@@ -136,7 +136,7 @@ def normalize(
 ) -> tuple[Canonical, list[Issue]]:
     issues: list[Issue] = []
     roles = {s["id"]: s["role"] for s in bundle.securities}
-    core_ids = {i for i, r in roles.items() if r in ("etf_listing", "index")}
+    core_ids = {i for i, r in roles.items() if r in ("etf_listing", "stock", "index")}
     ref_parts: list[pd.DataFrame] = []
     px_parts: list[pd.DataFrame] = []
     div_parts: list[pd.DataFrame] = []

@@ -1,0 +1,28 @@
+# IBKR cost schedule (Interactive Brokers Ireland, Tiered, lowest volume tier).
+# Verified 2026-12-16 on the public pricing pages listed under `source`. Fees change: re-check
+# before any client-facing use. Values marked `assumption` are not from those pages.
+name: ibkr-tiered-2026-12
+verified_on: 2026-12-16
+stock_eu:  # Germany (Xetra/IBIS), shares and ETFs
+  source: https://www.interactivebrokers.ie/en/pricing/commissions-stocks-europe.php?re=europe
+  currency: EUR
+  rate: 0.0005          # 0.05% of trade value (monthly value <= EUR 50m)
+  min_per_order: 1.25
+  max_per_order: 29.00
+  exchange_fee_rate: 0.0  # assumption: Xetra exchange/clearing fees not modelled yet (separate IBKR page)
+stock_us:  # United States, shares and ETFs
+  source: https://interactivebrokers.ie/en/pricing/commissions-stocks.php?region=americas
+  currency: USD
+  per_share: 0.0035     # <= 300,000 shares a month
+  min_per_order: 0.35
+  max_pct_of_value: 0.01
+  clearing_per_share: 0.00020        # NSCC, DTC
+  cat_per_share: 0.000003            # FINRA Consolidated Audit Trail
+  sec_fee_rate_on_sales: 0.0000206   # SEC transaction fee, sales only
+  finra_taf_per_share_sold: 0.0      # fee holiday to 2026-12-31 per the page
+  exchange_fee_per_share: 0.0030     # assumption: venue-dependent; a fixed fixture value
+fx:  # spot currency conversion
+  source: https://www.interactivebrokers.ie/en/pricing/commissions-spot-currencies.php?region=europe
+  rate: 0.00002         # 0.20 basis point of trade value (monthly value <= USD 1bn)
+  min_usd: 2.00
+  charged_in: base      # "converted and charged to the base currency of the account" (EUR)

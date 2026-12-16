@@ -1,4 +1,4 @@
-"""Command-line entry point: ``rpp init|recover|runs|snapshot|restore|ingest|bundles``."""
+"""Command-line entry point: ``rpp init|recover|runs|snapshot|restore|ingest|bundles|gate53``."""
 
 from __future__ import annotations
 
@@ -30,6 +30,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("bundle", type=Path)
     p = sub.add_parser("bundles", help="list ingested and rejected bundles")
     p.add_argument("root", type=Path)
+    p = sub.add_parser("gate53", help="run the step 5.3 acceptance test in an empty folder")
+    p.add_argument("folder", type=Path)
     args = parser.parse_args(argv)
 
     if args.cmd == "init":
@@ -68,6 +70,13 @@ def main(argv: list[str] | None = None) -> int:
 
         for b in ingested_bundles(Workspace(root=args.root.resolve())):
             print(f"{b['bundle_id']}\t{b['kind']}\t{b['ingested_at']}\t{b['issue_counts']}")
+    elif args.cmd == "gate53":
+        from rpp.acceptance.gate53 import run_gate
+
+        result = run_gate(args.folder.resolve())
+        print(result.markdown())
+        print(f"report: {args.folder.resolve() / 'gate53_report.md'}")
+        return 0 if result.passed else 1
     return 0
 
 

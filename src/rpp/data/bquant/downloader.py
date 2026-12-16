@@ -35,7 +35,7 @@ from typing import Any, Protocol
 from rpp.data.bundle import FORMAT, FORMAT_VERSION, MANIFEST_NAME, RAW_DIR, sha256_file
 
 DOWNLOADER_VERSION = "1.0.0"
-ROLES = ("etf_listing", "index", "fx", "rate", "macro")
+ROLES = ("etf_listing", "stock", "index", "fx", "rate", "macro")
 # What a series is for. Only one purpose may deflate real returns (decision D5-01).
 PURPOSES = ("real_return_deflator", "linker_indexation", "cash_base")
 
@@ -62,7 +62,8 @@ class FieldPlan:
 
 
 _ALL = ROLES
-_PRICED = ("etf_listing", "index", "fx", "rate", "macro")
+_PRICED = ("etf_listing", "stock", "index", "fx", "rate", "macro")
+_LISTED = ("etf_listing", "stock")  # tradable listings: ISIN, exchange, corporate actions
 _RANGE = "dates=range({start},{end})"
 
 # Verified against the BQL data-item catalogue (see docs/step-5.2.md for the signatures used).
@@ -71,8 +72,8 @@ FIELD_PLAN: tuple[FieldPlan, ...] = (
     FieldPlan("reference", "name", "name()", _ALL, False),
     FieldPlan("reference", "crncy", "crncy()", _ALL, True),
     FieldPlan("reference", "security_typ", "security_typ()", _ALL, False),
-    FieldPlan("reference", "id_isin", "id_isin()", ("etf_listing",), True),
-    FieldPlan("reference", "exch_code", "exch_code()", ("etf_listing",), False),
+    FieldPlan("reference", "id_isin", "id_isin()", _LISTED, True),
+    FieldPlan("reference", "exch_code", "exch_code()", _LISTED, False),
     FieldPlan("reference", "fund_expense_ratio", "fund_expense_ratio()", ("etf_listing",), False),
     FieldPlan(
         "reference", "fund_euro_direct_ucits", "fund_euro_direct_ucits()", ("etf_listing",), False
@@ -121,14 +122,14 @@ FIELD_PLAN: tuple[FieldPlan, ...] = (
         "dividends",
         "dividends",
         "dividends(ex_date=range({start},{end}),ca_adj={ca_adj})",
-        ("etf_listing",),
+        _LISTED,
         False,
     ),
     FieldPlan(
         "splits",
         "stock_splits",
         "stock_splits(effective_date=range({start},{end}))",
-        ("etf_listing",),
+        _LISTED,
         False,
     ),
     # Macro release dates (stored; used for available_at only once their meaning is confirmed).
