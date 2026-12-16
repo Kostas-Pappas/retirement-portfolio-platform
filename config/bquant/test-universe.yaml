@@ -1,0 +1,20 @@
+# First test bundle for step 5.2: a deliberately small universe.
+# Tickers below are UNVERIFIED until the first bundle: the downloader records each one's
+# ISIN, currency and security type, and ingestion blocks the bundle if an expected ISIN or
+# currency does not match.
+name: test-universe
+start: 2015-01-01          # primary backtest start (Phase 2); the 2005+ robustness pull comes later
+end: null                  # null = yesterday
+price_ca_adj: RAW          # unadjusted tradable prices for the ledger (architecture 4.1)
+
+securities:
+  # P0 fund: iShares Core MSCI World UCITS ETF (USD Acc), IE00B4L5Y983, three listings
+  - {id: "EUNL GY Equity", role: etf_listing, expected_isin: IE00B4L5Y983, expected_currency: EUR}
+  - {id: "IWDA NA Equity", role: etf_listing, expected_isin: IE00B4L5Y983, expected_currency: EUR}
+  - {id: "IWDA LN Equity", role: etf_listing, expected_isin: IE00B4L5Y983, expected_currency: USD}
+  # Index layer for the same block: MSCI World net total return, USD
+  - {id: "NDDUWI Index", role: index, expected_currency: USD}
+  # FX, risk-free and inflation
+  - {id: "EURUSD Curncy", role: fx}
+  - {id: "ESTRON Index", role: rate}       # euro short-term rate
+  - {id: "CPTFEMU Index", role: macro}     # euro-area HICP, all items (index level)

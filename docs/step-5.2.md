@@ -1,0 +1,62 @@
+# Step 5.2: BQuant downloader, bundle format, validation and ingestion
+
+Delivered against specification baseline `2026-12-09-v1.0.1`, §3 (step 5.2). The gate for this step: a test bundle ingests and a data-quality report is produced.
+
+| Spec item | Where it is implemented |
+|---|---|
+| BQL downloader running inside BQuant (A3-02) | `rpp/data/bquant/downloader.py`, run from `notebooks/bquant_download.py` |
+| Bundle: one Parquet per query, `manifest.json` with BQL text, timestamps, universe, row counts, SHA-256 | `rpp/data/bundle.py` (format v1) |
+| `value_date` / `available_at` / `ingested_at` on every record (principle 2) | `rpp/data/ingest/normalize.py` |
+| Validation, data-quality report, critical rules block ingestion (§3.2) | `rpp/data/validate/` |
+| Ingestion through the run publication protocol, snapshot-safe | `rpp/data/ingest/pipeline.py` |
+| Incremental refresh: nothing overwritten, revisions kept as vintages | `pipeline._revisions`, `pit.as_of` |
+| Point-in-time accessor, strict mode excludes unknown availability | `rpp/data/pit/access.py` |
+| CLI | `rpp ingest <workspace> <bundle.zip>`, `rpp bundles <workspace>` |
+
+## How a data pull works
+1. **In BQuant:** upload the repository, paste `notebooks/bquant_download.py` into one cell, set `REPO_DIR`, run it. It installs nothing. It writes `bq-<UTC time>-<id>.zip` to `/project/rpp-bundles/` and prints one line per query (`ok`, `failed`, or `ERROR` for a required one).
+2. **Download** the zip from the BQuant file browser.
+3. **On the PC:** `uv run rpp ingest ./workspace path/to/bq-....zip`. Exit code 0 = accepted, 1 = rejected (critical issues), 2 = already ingested. The report is printed as a path: `runs/<run_id>/dq_report.md`.
+
+The bundle stores the raw BQL responses. All interpretation happens at ingest, in tested code, so a mapping can be fixed without downloading again.
+
+## Design
+- **One data item per query**, as a BQL string (`get(<item>(...)) for([...])`). The exact text is in the manifest. A failing optional query is recorded and the download continues; a failing **required** query (`crncy`, `id_isin`, `px_last`) makes ingestion reject the bundle.
+- **Ingest = one published run.** Accepted: run kind `ingest` with `data/{reference,prices,dividends,splits,macro_release}.parquet`, the report and the bundle manifest; the raw bundle is kept in `bundles/<bundle_id>/`. Rejected: run kind `ingest-rejected` with the report only. Both are atomic, hashed and included in snapshots.
+- **Vintages.** Re-ingesting the same bundle is refused. A later bundle that changes a value is stored alongside and reported as a `revision` warning. `as_of` uses the earliest-ingested vintage per key: the closest evidence of what was known first.
+
+## Point-in-time rules (defaults, recorded in every ingest run; for PK's review)
+| Data | `available_at` | Source label |
+|---|---|---|
+| Daily prices, TR index, bid/ask, volume, AUM | value date + 1 day, 00:00 UTC | `rule:close_plus_1d` |
+| Euro-area HICP index level | period date + 45 days | `rule:lag_45d` |
+| Dividends | declared date + 1 day, if Bloomberg returns one | `bloomberg:<column>`, else `unknown` |
+| Reference data (ISIN, TER, UCITS flag, …) | the download time: current values are never back-dated | `download_time` |
+
+`eco_release_dt` is downloaded but not yet used: what its dates mean (by `RELEASE_STAGE`) must be confirmed from the first bundle. HICP values are Bloomberg's latest (revised) values, not first releases.
+
+## Data quality rules
+| Rule | Severity |
+|---|---|
+| `bundle_integrity` (format, checksums, unlisted files, unsafe paths) | critical |
+| `query_failed` (required query) / (optional query) | critical / warning |
+| `schema` (unexpected BQL column layout) | critical |
+| `unknown_security`, `duplicate_key`, `bad_value` (non-finite or non-positive price) | critical |
+| `isin_mismatch`, `currency_mismatch` (vs the spec and vs price currency), `no_data` | critical |
+| `missing_observations` (gap > 5 business days), `stale_price` (5+ identical closes), `jump_without_corporate_action` (> 8 robust σ, no dividend/split within 2 days), `bid_above_ask`, `tr_vs_price_unexplained` (TR and price return differ > 20bp with no dividend), `revision` | warning |
+| `availability_unknown` | info |
+
+Rates and macro series are excluded from the gap, stale and jump checks. **Not in 5.2** (their data comes later): exchange holiday calendars, proxy splice continuity, holdings-weight sums (step 5.4).
+
+## BQL items used (each checked in the BQL data-item catalogue)
+`name`, `crncy`, `security_typ`, `id_isin`, `exch_code`, `fund_expense_ratio`, `fund_euro_direct_ucits`, `fund_incept_dt`, `replication_strategy`, `fund_domicile_typ`, `cntry_of_domicile`; `px_last`, `px_bid`, `px_ask` (`dates`, `fill`, `ca_adj`), `px_volume`, `tot_return_index_gross_dvds` (`dates`, `fill`), `fund_total_assets` (`dates`, `per`, `fill`); `dividends(ex_date=range(...))`; `stock_splits(effective_date=range(...))`; `eco_release_dt(dates=...)`.
+
+## Not verified until the first real bundle
+- The tickers in `config/bquant/test-universe.yaml` (ISIN and currency checks will catch a wrong listing).
+- The `ca_adj` value `RAW`: the catalogue lists the parameter, not its allowed values.
+- The column layout of `dividends()` and `stock_splits()` responses: an unmatched layout with rows is a critical `schema` issue, never a guess.
+- That `.df()` responses carry `ID` / `DATE` / `CURRENCY` columns as assumed; a mismatch is a critical `schema` issue.
+- Which pandas / pyarrow / PyYAML versions BQuant has (the notebook checks and stops without installing anything).
+
+## Dependencies added
+`pandas>=2.2,<3.1`, `pyarrow>=14,<26`, `duckdb>=1.0`. The upper bounds exist because pandas 3.1 and pyarrow 26 require numpy 2 (A3-13 floor is numpy 1.26). The suite passes on the locked set and on the lowest versions (Python 3.11, numpy 1.26.4, pandas 2.2.3, pyarrow 14.0.2, duckdb 1.0.0).
