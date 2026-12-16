@@ -1,4 +1,4 @@
-"""Command-line entry point: ``rpp init | recover | runs | snapshot | restore``."""
+"""Command-line entry point: ``rpp init|recover|runs|snapshot|restore|ingest|bundles``."""
 
 from __future__ import annotations
 
@@ -25,6 +25,11 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("restore", help="restore and verify a snapshot into an empty folder")
     p.add_argument("archive", type=Path)
     p.add_argument("target", type=Path)
+    p = sub.add_parser("ingest", help="validate and ingest a BQuant bundle (.zip or folder)")
+    p.add_argument("root", type=Path)
+    p.add_argument("bundle", type=Path)
+    p = sub.add_parser("bundles", help="list ingested and rejected bundles")
+    p.add_argument("root", type=Path)
     args = parser.parse_args(argv)
 
     if args.cmd == "init":
@@ -46,6 +51,23 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "restore":
         ws = restore_snapshot(args.archive, args.target.resolve())
         print(f"restored and verified: {ws.root}")
+    elif args.cmd == "ingest":
+        from rpp.data.ingest.pipeline import AlreadyIngestedError, ingest_bundle
+
+        try:
+            res = ingest_bundle(Workspace(root=args.root.resolve()), args.bundle.resolve())
+        except AlreadyIngestedError as e:
+            print(f"not ingested: {e}", file=sys.stderr)
+            return 2
+        verdict = "ACCEPTED" if res.accepted else "REJECTED"
+        print(f"{verdict} {res.bundle_id}: {res.counts}")
+        print(f"report: {res.run_dir / 'dq_report.md'}")
+        return 0 if res.accepted else 1
+    elif args.cmd == "bundles":
+        from rpp.data.ingest.pipeline import ingested_bundles
+
+        for b in ingested_bundles(Workspace(root=args.root.resolve())):
+            print(f"{b['bundle_id']}\t{b['kind']}\t{b['ingested_at']}\t{b['issue_counts']}")
     return 0
 
 

@@ -1,0 +1,35 @@
+# First test bundle for step 5.2: a deliberately small universe.
+# Tickers below are UNVERIFIED until the first bundle: the downloader records each one's
+# ISIN, currency and security type, and ingestion blocks the bundle if an expected ISIN or
+# currency does not match.
+name: test-universe
+start: 2015-01-01          # primary backtest start (Phase 2); the 2005+ robustness pull comes later
+end: null                  # null = yesterday
+price_ca_adj: RAW          # unadjusted tradable prices for the ledger (architecture 4.1)
+
+securities:
+  # P0 fund: iShares Core MSCI World UCITS ETF (USD Acc), IE00B4L5Y983, three listings
+  - {id: "EUNL GY Equity", role: etf_listing, expected_isin: IE00B4L5Y983, expected_currency: EUR}
+  - {id: "IWDA NA Equity", role: etf_listing, expected_isin: IE00B4L5Y983, expected_currency: EUR}
+  - {id: "IWDA LN Equity", role: etf_listing, expected_isin: IE00B4L5Y983, expected_currency: USD}
+  # Index layer for the same block: MSCI World net total return, USD
+  - {id: "NDDUWI Index", role: index, expected_currency: USD}
+  # FX
+  - {id: "EURUSD Curncy", role: fx}
+  # EUR cash (decision D5-02): unadjusted EONIA to 2019-09-30, EUR STR from 2019-10-01, ACT/360.
+  # Tickers confirmed on the terminal by PK (2026-12-16); the name check guards against a wrong one.
+  - {id: "EONIA Index", role: rate, purpose: cash_base, expected_name_contains: "EONIA",
+     label: "EONIA, unadjusted"}
+  - {id: "ESTRON Index", role: rate, purpose: cash_base, label: "Euro short-term rate (EUR STR)"}
+  # No pre-EUR STR series and no EONIA fallback after the switch (PK, D5-02).
+  # Inflation (decision D5-01)
+  - {id: "CPALEMU Index", role: macro, purpose: real_return_deflator, expected_name_contains: "HICP",
+     label: "Euro-area HICP all items (ECB ICP.M.U2.N.000000.4.INX, rebased ~2025=100)"}
+  - {id: "CPTFEMU Index", role: macro, purpose: linker_indexation,
+     label: "Euro-area HICP ex tobacco, unrevised"}
+
+cash_rate:
+  day_count: ACT/360
+  base:
+    - {id: "EONIA Index", to: 2019-09-30}
+    - {id: "ESTRON Index", from: 2019-10-01}

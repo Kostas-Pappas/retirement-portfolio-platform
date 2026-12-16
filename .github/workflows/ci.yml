@@ -42,11 +42,13 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Install locked dependencies
         run: uv sync --locked
-      - name: Pin numpy to the BQuant floor
+      - name: Pin numpy to the BQuant floor, with the lowest supported data libraries
         if: matrix.numpy != 'locked'
-        run: uv pip install "numpy==${{ matrix.numpy }}"
+        run: >-
+          uv pip install "numpy==${{ matrix.numpy }}"
+          "pandas==2.2.3" "pyarrow==14.0.2" "duckdb==1.0.0"
       - name: Show versions
-        run: uv run --no-sync python -c "import sys, numpy; print(sys.version); print('numpy', numpy.__version__)"
+        run: uv run --no-sync python -c "import sys, numpy, pandas, pyarrow, duckdb; print(sys.version); print('numpy', numpy.__version__, 'pandas', pandas.__version__, 'pyarrow', pyarrow.__version__, 'duckdb', duckdb.__version__)"
       - name: Lint
         run: uv run --no-sync ruff check . && uv run --no-sync ruff format --check .
       - name: Type-check

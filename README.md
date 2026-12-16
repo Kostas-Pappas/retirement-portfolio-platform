@@ -2,7 +2,7 @@
 
 A private research platform for building, backtesting, optimising and stress-testing a EUR retirement portfolio. It compares an 80% ETF / 20% conviction-stock portfolio against a 100% ETF control, for a Greek tax resident investing through IBKR.
 
-**Status:** Phase 5, step 5.1 (repository skeleton and storage layer).
+**Status:** Phase 5, step 5.2 (BQuant downloader, bundle format, validation and ingestion). See `docs/step-5.2.md`.
 The controlling specification is the frozen baseline `2026-12-09-v1.0.1`, kept in the project files rather than in this repository.
 
 ## Setup (any PC: no database service, no Docker)
@@ -15,7 +15,7 @@ uv run rpp init ./workspace
 ## Storage model
 - **`catalog.sqlite`** (SQLite, WAL mode) holds runs, artifact hashes and snapshots. Later steps add the domain tables.
 - **`runs/<run_id>/`** holds immutable published outputs, each with a `manifest.json` of SHA-256 hashes.
-- **`bundles/`** holds immutable BQuant data bundles (from step 5.2).
+- **`bundles/`** holds immutable BQuant data bundles, exactly as downloaded.
 - **`snapshots/`** holds consistent, hashed archives of the workspace.
 
 ### Run publication protocol
@@ -28,6 +28,11 @@ Readers see completed runs only. `rpp recover`, which also runs on every writer 
 
 ### Moving a workspace between PCs
 Use `rpp snapshot <root>`, then `rpp restore <archive> <empty-folder>`. Never copy a live `catalog.sqlite`. Restore verifies every hash, runs SQLite `integrity_check`, and re-verifies every completed run.
+
+## Pulling Bloomberg data (step 5.2)
+1. In BQuant, paste `notebooks/bquant_download.py` into one notebook cell, set `REPO_DIR`, and run it. It writes `bq-<time>-<id>.zip`.
+2. Download that zip, then run `uv run rpp ingest ./workspace bq-<time>-<id>.zip`.
+3. Read the data-quality report it prints. A critical issue rejects the bundle; nothing from it becomes readable data.
 
 ## Development
 ```bash

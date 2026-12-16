@@ -1,0 +1,375 @@
+"""BQuant downloader (step 5.2): runs INSIDE a BQuant notebook and writes a data bundle.
+
+It issues one BQL string query per (dataset, field, role group), stores each response exactly as
+returned (``raw/<query_id>.parquet``) and records the BQL text, timestamps, row counts and
+checksums in ``manifest.json``. A failing optional query is recorded and the download goes on, so
+the first bundle also shows which Bloomberg items work for which securities.
+
+Every data item used below was checked against the BQL data-item catalogue (name and parameter
+names). Two parameter *values* are not confirmed by the catalogue and are therefore set in the
+spec, not here: ``price_ca_adj`` (default ``RAW``, unadjusted tradable prices for the ledger;
+also passed to ``dividends()``, whose catalogue default is ``FULL``, so amounts match prices)
+and the security tickers. The first bundle confirms or rejects them.
+
+Dependencies inside BQuant: the standard library, pandas, a Parquet engine (pyarrow) and PyYAML.
+It never installs or upgrades anything (numpy must not change in BQuant).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import itertools
+import json
+import os
+import platform
+import shutil
+import sys
+import uuid
+import zipfile
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any, Protocol
+
+from rpp.data.bundle import FORMAT, FORMAT_VERSION, MANIFEST_NAME, RAW_DIR, sha256_file
+
+DOWNLOADER_VERSION = "1.0.0"
+ROLES = ("etf_listing", "index", "fx", "rate", "macro")
+# What a series is for. Only one purpose may deflate real returns (decision D5-01).
+PURPOSES = ("real_return_deflator", "linker_indexation", "cash_base")
+
+
+class _Item(Protocol):
+    name: str
+
+    def df(self) -> Any: ...
+
+
+class BqlService(Protocol):
+    def execute(self, query: str) -> Sequence[_Item]: ...
+
+
+@dataclass(frozen=True)
+class FieldPlan:
+    """One data item to download for the securities with the given roles."""
+
+    dataset: str
+    field: str
+    template: str  # BQL item expression; {start} / {end} / {ca_adj} are filled in
+    roles: tuple[str, ...]
+    required: bool
+
+
+_ALL = ROLES
+_PRICED = ("etf_listing", "index", "fx", "rate", "macro")
+_RANGE = "dates=range({start},{end})"
+
+# Verified against the BQL data-item catalogue (see docs/step-5.2.md for the signatures used).
+FIELD_PLAN: tuple[FieldPlan, ...] = (
+    # Reference data: current values, so available_at is the download time (never back-dated).
+    FieldPlan("reference", "name", "name()", _ALL, False),
+    FieldPlan("reference", "crncy", "crncy()", _ALL, True),
+    FieldPlan("reference", "security_typ", "security_typ()", _ALL, False),
+    FieldPlan("reference", "id_isin", "id_isin()", ("etf_listing",), True),
+    FieldPlan("reference", "exch_code", "exch_code()", ("etf_listing",), False),
+    FieldPlan("reference", "fund_expense_ratio", "fund_expense_ratio()", ("etf_listing",), False),
+    FieldPlan(
+        "reference", "fund_euro_direct_ucits", "fund_euro_direct_ucits()", ("etf_listing",), False
+    ),
+    FieldPlan("reference", "fund_incept_dt", "fund_incept_dt()", ("etf_listing",), False),
+    FieldPlan(
+        "reference", "replication_strategy", "replication_strategy()", ("etf_listing",), False
+    ),
+    FieldPlan("reference", "fund_domicile_typ", "fund_domicile_typ()", ("etf_listing",), False),
+    FieldPlan("reference", "cntry_of_domicile", "cntry_of_domicile()", ("etf_listing",), False),
+    # Daily prices. px_last uses the spec's ca_adj (RAW = unadjusted, for the ledger).
+    FieldPlan(
+        "prices", "px_last", "px_last(" + _RANGE + ",fill=NA,ca_adj={ca_adj})", _PRICED, True
+    ),
+    FieldPlan(
+        "prices",
+        "px_bid",
+        "px_bid(" + _RANGE + ",fill=NA,ca_adj={ca_adj})",
+        ("etf_listing",),
+        False,
+    ),
+    FieldPlan(
+        "prices",
+        "px_ask",
+        "px_ask(" + _RANGE + ",fill=NA,ca_adj={ca_adj})",
+        ("etf_listing",),
+        False,
+    ),
+    FieldPlan("prices", "px_volume", "px_volume(" + _RANGE + ",fill=NA)", ("etf_listing",), False),
+    FieldPlan(
+        "prices",
+        "tot_return_index_gross_dvds",
+        "tot_return_index_gross_dvds(" + _RANGE + ",fill=NA)",
+        ("etf_listing",),
+        False,
+    ),
+    FieldPlan(
+        "aum",
+        "fund_total_assets",
+        "fund_total_assets(" + _RANGE + ",per=M,fill=NA)",
+        ("etf_listing",),
+        False,
+    ),
+    # Corporate actions.
+    FieldPlan(
+        "dividends",
+        "dividends",
+        "dividends(ex_date=range({start},{end}),ca_adj={ca_adj})",
+        ("etf_listing",),
+        False,
+    ),
+    FieldPlan(
+        "splits",
+        "stock_splits",
+        "stock_splits(effective_date=range({start},{end}))",
+        ("etf_listing",),
+        False,
+    ),
+    # Macro release dates (stored; used for available_at only once their meaning is confirmed).
+    FieldPlan(
+        "macro_release", "eco_release_dt", "eco_release_dt(" + _RANGE + ")", ("macro",), False
+    ),
+)
+
+
+@dataclass(frozen=True)
+class DownloadSpec:
+    name: str
+    start: date
+    end: date
+    price_ca_adj: str
+    securities: tuple[dict[str, Any], ...]
+    text: str  # the spec file exactly as read, hashed into the manifest
+    cash_rate: dict[str, Any] | None = None
+
+    @classmethod
+    def from_yaml_text(cls, text: str, today: date | None = None) -> DownloadSpec:
+        import yaml  # imported here so the rest of the module works without PyYAML
+
+        d = yaml.safe_load(text)
+        if not isinstance(d, dict):
+            raise ValueError("spec must be a mapping")
+        secs = d.get("securities") or []
+        seen: set[str] = set()
+        for s in secs:
+            if s.get("role") not in ROLES:
+                raise ValueError(f"security {s.get('id')!r}: role must be one of {ROLES}")
+            if not isinstance(s.get("id"), str) or not s["id"].strip():
+                raise ValueError("every security needs a Bloomberg id string")
+            if s["id"] in seen:
+                raise ValueError(f"duplicate security id {s['id']!r}")
+            if "'" in s["id"]:
+                raise ValueError(f"quote character in id {s['id']!r}")
+            if s.get("purpose") is not None and s["purpose"] not in PURPOSES:
+                raise ValueError(f"security {s['id']!r}: purpose must be one of {PURPOSES}")
+            seen.add(s["id"])
+        deflators = [s["id"] for s in secs if s.get("purpose") == "real_return_deflator"]
+        if len(deflators) > 1:
+            raise ValueError(f"only one real_return_deflator allowed, got {deflators}")
+        if not secs:
+            raise ValueError("spec lists no securities")
+        start = _as_date(d["start"])
+        end = _as_date(d["end"]) if d.get("end") else (today or date.today()) - timedelta(days=1)
+        if end < start:
+            raise ValueError(f"end {end} is before start {start}")
+        ca_adj = str(d.get("price_ca_adj", "RAW"))
+        if not ca_adj.isalnum():
+            raise ValueError(f"price_ca_adj must be a plain word, got {ca_adj!r}")
+        cash = d.get("cash_rate")
+        if cash is not None:
+            cash = _check_cash(cash, {s["id"]: s for s in secs})
+        return cls(
+            name=str(d["name"]),
+            start=start,
+            end=end,
+            price_ca_adj=ca_adj,
+            securities=tuple(dict(s) for s in secs),
+            text=text,
+            cash_rate=cash,
+        )
+
+    def ids_for(self, roles: Sequence[str]) -> list[str]:
+        return [s["id"] for s in self.securities if s["role"] in roles]
+
+    def as_json(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "start": self.start.isoformat(),
+            "end": self.end.isoformat(),
+            "price_ca_adj": self.price_ca_adj,
+            "securities": list(self.securities),
+            "cash_rate": self.cash_rate,
+        }
+
+
+def _check_cash(cash: dict[str, Any], secs: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Validate the cash-rate splice and return it with ISO date strings (JSON-safe)."""
+    if cash.get("day_count") != "ACT/360":
+        raise ValueError("cash_rate.day_count must be ACT/360 (decision D5-02)")
+    out: dict[str, Any] = {"day_count": "ACT/360"}
+    if set(cash) - {"day_count", "base"}:
+        raise ValueError(f"cash_rate allows only day_count and base, got {sorted(cash)}")
+    for part in ("base",):
+        segs = []
+        for seg in cash.get(part) or []:
+            sid = seg.get("id")
+            if sid not in secs or secs[sid]["role"] != "rate":
+                raise ValueError(
+                    f"cash_rate.{part}: {sid!r} must be a listed security with role rate"
+                )
+            lo = _as_date(seg["from"]).isoformat() if seg.get("from") else None
+            hi = _as_date(seg["to"]).isoformat() if seg.get("to") else None
+            if lo and hi and hi < lo:
+                raise ValueError(f"cash_rate.{part}: {sid} ends before it starts")
+            segs.append({"id": sid, "from": lo, "to": hi})
+        out[part] = segs
+    base = out["base"]
+    if not base:
+        raise ValueError("cash_rate.base needs at least one segment")
+    for a, b in itertools.pairwise(base):
+        if (
+            not a["to"]
+            or not b["from"]
+            or date.fromisoformat(b["from"]) != (date.fromisoformat(a["to"]) + timedelta(days=1))
+        ):
+            raise ValueError("cash_rate.base segments must be contiguous with explicit dates")
+    return out
+
+
+def _as_date(v: Any) -> date:
+    if isinstance(v, datetime):
+        return v.date()
+    if isinstance(v, date):
+        return v
+    return date.fromisoformat(str(v))
+
+
+def build_queries(spec: DownloadSpec) -> list[dict[str, Any]]:
+    """Expand the field plan into concrete BQL string queries (one data item each)."""
+    out: list[dict[str, Any]] = []
+    for fp in FIELD_PLAN:
+        ids = spec.ids_for(fp.roles)
+        if not ids:
+            continue
+        item = fp.template.format(
+            start=spec.start.isoformat(), end=spec.end.isoformat(), ca_adj=spec.price_ca_adj
+        )
+        universe = "[" + ",".join(f"'{i}'" for i in ids) + "]"
+        out.append(
+            {
+                "query_id": f"{fp.dataset}__{fp.field}",
+                "dataset": fp.dataset,
+                "field": fp.field,
+                "ids": ids,
+                "bql": f"get({item}) for({universe})",
+                "required": fp.required,
+            }
+        )
+    return out
+
+
+def _utc() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _parquet_safe(df: Any) -> Any:
+    """Index to columns; mixed object columns to strings so Parquet can store them as-is."""
+    df = df.reset_index()
+    for col in df.columns:
+        if df[col].dtype == object:
+            df[col] = df[col].map(lambda v: None if v is None or v != v else str(v))
+    df.columns = [str(c) for c in df.columns]
+    return df
+
+
+def _versions() -> dict[str, str | None]:
+    out: dict[str, str | None] = {
+        "python": sys.version.split()[0],
+        "platform": platform.platform(),
+    }
+    for mod in ("pandas", "numpy", "pyarrow", "bql"):
+        try:
+            out[mod] = getattr(__import__(mod), "__version__", "unknown")
+        except ImportError:
+            out[mod] = None
+    return out
+
+
+def run_download(
+    bq: BqlService,
+    spec: DownloadSpec,
+    out_dir: Path,
+    *,
+    log: Callable[[str], None] = print,
+) -> Path:
+    """Run every query, write the bundle folder and a zip of it. Returns the zip path."""
+    created = datetime.now(UTC)
+    bundle_id = f"bq-{created:%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:8]}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    work = out_dir / f"{bundle_id}.partial"
+    (work / RAW_DIR).mkdir(parents=True)
+    records: list[dict[str, Any]] = []
+    for q in build_queries(spec):
+        rec = dict(q, requested_at=_utc(), file=None, sha256=None, rows=None, columns=[])
+        rec["response_name"] = None
+        rec["error"] = None
+        try:
+            resp = list(bq.execute(q["bql"]))
+            if len(resp) != 1:
+                raise RuntimeError(f"expected 1 response item, got {len(resp)}")
+            df = _parquet_safe(resp[0].df())
+            rel = f"{RAW_DIR}/{q['query_id']}.parquet"
+            df.to_parquet(work / rel, index=False)
+            rec.update(
+                status="ok",
+                file=rel,
+                sha256=sha256_file(work / rel),
+                rows=len(df),
+                columns=list(df.columns),
+                response_name=str(resp[0].name),
+            )
+            log(f"ok     {q['query_id']}: {len(df)} rows, columns {list(df.columns)}")
+        except Exception as e:  # recorded in the manifest; ingest decides if it is critical
+            rec.update(status="error", error=f"{type(e).__name__}: {e}")
+            flag = "ERROR " if q["required"] else "failed"
+            log(f"{flag} {q['query_id']}: {rec['error']}")
+        rec["completed_at"] = _utc()
+        records.append(rec)
+    manifest = {
+        "format": FORMAT,
+        "format_version": FORMAT_VERSION,
+        "bundle_id": bundle_id,
+        "created_at": created.isoformat(timespec="seconds"),
+        "source": "bloomberg-bquant-bql",
+        "downloader_version": DOWNLOADER_VERSION,
+        "environment": _versions(),
+        "spec_sha256": hashlib.sha256(spec.text.encode("utf-8")).hexdigest(),
+        "spec": spec.as_json(),
+        "queries": records,
+    }
+    (work / MANIFEST_NAME).write_text(json.dumps(manifest, indent=2, default=str), encoding="utf-8")
+    final = out_dir / bundle_id
+    os.replace(work, final)
+    zpath = out_dir / f"{bundle_id}.zip"
+    with zipfile.ZipFile(zpath.with_suffix(".zip.partial"), "w", zipfile.ZIP_DEFLATED) as zf:
+        for p in sorted(final.rglob("*")):
+            if p.is_file():
+                zf.write(p, f"{bundle_id}/{p.relative_to(final).as_posix()}")
+    os.replace(zpath.with_suffix(".zip.partial"), zpath)
+    n_err = sum(r["status"] != "ok" for r in records)
+    n_req = sum(r["status"] != "ok" and r["required"] for r in records)
+    log(f"bundle {bundle_id}: {len(records)} queries, {n_err} failed ({n_req} required)")
+    log(f"download this file: {zpath}")
+    return zpath
+
+
+def remove_partials(out_dir: Path) -> None:
+    """Delete leftovers of an interrupted download (never a finished bundle)."""
+    for p in out_dir.glob("*.partial"):
+        shutil.rmtree(p) if p.is_dir() else p.unlink()
