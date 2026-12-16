@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
-from _fakebql import SPEC_YAML, FakeBql
+from _fakebql import SPEC_YAML, FakeBql, dividend_rows, split_rows
 
 from rpp.cli import main
 from rpp.config.models import Workspace
@@ -204,13 +204,11 @@ def test_macro_dates_not_at_month_end_are_not_given_the_lag_rule(
 def test_corporate_actions_without_announcement_date_use_ex_or_effective_date(
     ws: Workspace, tmp_path: Path
 ) -> None:
-    div = pd.DataFrame(
-        {"Ex Date": [pd.Timestamp("2023-05-10")], "Amount": [0.4], "Currency": ["EUR"]},
-        index=pd.Index(["EUNL GY Equity"], name="ID"),
+    div = dividend_rows(
+        "EUNL GY Equity", [{"EX_DATE": pd.Timestamp("2023-05-10"), "dividends": 0.4}]
     )
-    split = pd.DataFrame(
-        {"Effective Date": [pd.Timestamp("2023-07-03")], "Ratio": [2.0]},
-        index=pd.Index(["EUNL GY Equity"], name="ID"),
+    split = split_rows(
+        "EUNL GY Equity", [{"EFFECTIVE_DATE": pd.Timestamp("2023-07-03"), "stock_splits": 2.0}]
     )
     fake = FakeBql(
         tweak=lambda it, d: div if it == "dividends" else split if it == "stock_splits" else d
@@ -229,22 +227,21 @@ def test_corporate_actions_without_announcement_date_use_ex_or_effective_date(
 def test_late_dividend_record_is_invisible_before_it_is_known(
     ws: Workspace, tmp_path: Path
 ) -> None:
-    div = pd.DataFrame(
-        {
-            "Ex Date": [pd.Timestamp("2023-03-15"), pd.Timestamp("2023-09-15")],
-            "Pay Date": [pd.Timestamp("2023-03-30"), pd.Timestamp("2023-09-30")],
-            "Declared Date": [pd.Timestamp("2023-03-01"), pd.Timestamp("2023-12-20")],
-            "Amount": [0.5, 0.6],
-            "Currency": ["EUR", "EUR"],
-        },
-        index=pd.Index(["EUNL GY Equity"] * 2, name="ID"),
+    T = pd.Timestamp
+    div = dividend_rows(
+        "EUNL GY Equity",
+        [
+            {"EX_DATE": T("2023-03-15"), "DECLARED_DATE": T("2023-03-01"), "dividends": 0.5},
+            {"EX_DATE": T("2023-09-15"), "DECLARED_DATE": T("2023-12-20"), "dividends": 0.6},
+        ],
     )
     res = ingest_bundle(ws, _bundle(tmp_path, _tweak("dividends", lambda _d: div)))
     assert res.accepted
     divs = load_table(ws, "dividends")
     seen = as_of(divs, "dividends", datetime(2023, 10, 1, tzinfo=UTC))
     assert list(pd.to_datetime(seen["ex_date"])) == [pd.Timestamp("2023-03-15")]
-    assert set(divs["available_at_source"]) == {"bloomberg:Declared Date"}
+    assert set(divs["available_at_source"]) == {"bloomberg:DECLARED_DATE"}
+    assert list(divs["amount"]) == [0.5, 0.6]
 
 
 def test_snapshot_restore_keeps_ingested_data(ws: Workspace, tmp_path: Path) -> None:
@@ -272,3 +269,62 @@ def test_cli_ingest_and_bundles(
     assert "ingest" in capsys.readouterr().out
     bad = _bundle(tmp_path, FakeBql(isin="X"), name="bad")
     assert main(["ingest", str(ws.root), str(bad)]) == 1
+
+
+def test_negative_rates_are_valid_but_negative_prices_are_not(
+    ws: Workspace, tmp_path: Path
+) -> None:
+    def negative(d: pd.DataFrame) -> pd.DataFrame:
+        d = d.copy()
+        m = d.index == "ESTRON Index"
+        d.loc[m, "px_last"] = d.loc[m, "px_last"] - 3.5  # EUR STR was negative 2019-2022
+        return d
+
+    res = ingest_bundle(ws, _bundle(tmp_path, _tweak("px_last", negative)))
+    assert res.accepted, _report(res.run_dir)["issues"]
+    estr = load_table(ws, "prices").query("id == 'ESTRON Index'")
+    assert (estr["value"] < 0).any()
+
+
+def test_partial_errors_are_surfaced(ws: Workspace, tmp_path: Path) -> None:
+    def partial(d: pd.DataFrame) -> pd.DataFrame:
+        d = d.copy()
+        d["Partial Errors"] = None
+        d.loc["NDDUWI Index", "Partial Errors"] = "Field not applicable to security"
+        d.loc["NDDUWI Index", "security_typ"] = None
+        return d
+
+    res = ingest_bundle(ws, _bundle(tmp_path, _tweak("security_typ", partial)))
+    assert res.accepted  # security_typ is optional: a warning naming the id
+    issues = [i for i in _report(res.run_dir)["issues"] if i["rule"] == "partial_error"]
+    assert [(i["id"], i["severity"]) for i in issues] == [("NDDUWI Index", "warning")]
+
+    def partial_required(d: pd.DataFrame) -> pd.DataFrame:
+        d = d.copy()
+        d["Partial Errors"] = None
+        d.loc["IWDA LN Equity", "Partial Errors"] = "Unknown security"
+        return d
+
+    bad = ingest_bundle(ws, _bundle(tmp_path, _tweak("crncy", partial_required), name="b"))
+    assert not bad.accepted and "partial_error" in _rules(_report(bad.run_dir))
+
+
+def test_market_wide_moves_are_not_flagged_as_jumps(ws: Workspace, tmp_path: Path) -> None:
+    def crash(d: pd.DataFrame) -> pd.DataFrame:
+        d = d.copy()
+        m = d.index.isin(["EUNL GY Equity", "IWDA LN Equity", "NDDUWI Index"])
+        late = m & (d["DATE"] >= "2023-03-16")
+        d.loc[late, "px_last"] = d.loc[late, "px_last"] * 0.85  # a -16% market day
+        return d
+
+    res = ingest_bundle(ws, _bundle(tmp_path, _tweak("px_last", crash)))
+    assert res.accepted
+    assert "jump_without_corporate_action" not in _rules(_report(res.run_dir))
+
+
+def test_bql_placeholder_rows_for_no_events_are_dropped(ws: Workspace, tmp_path: Path) -> None:
+    res = ingest_bundle(ws, _bundle(tmp_path))  # fake returns one empty row per ETF listing
+    assert res.accepted
+    rep = _report(res.run_dir)
+    assert rep["dropped_missing_values"]["dividends__dividends"] == 2
+    assert load_table(ws, "dividends").empty

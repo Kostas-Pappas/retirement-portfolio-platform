@@ -57,7 +57,10 @@ def test_download_writes_verified_bundle(tmp_path: Path) -> None:
     assert b.manifest["spec"]["name"] == "test"
     assert all(q.status == "ok" for q in b.queries)
     px = next(q for q in b.queries if q.query_id == "prices__px_last")
-    assert px.rows and px.rows > 1000 and "DATE" in px.columns and px.response_name == "px_last"
+    assert (
+        px.rows and px.rows > 1000 and "DATE" in px.columns and px.response_name == px.columns[-1]
+    )
+    assert px.response_name.startswith("px_last(dates=range(")
 
 
 def test_failed_optional_query_is_recorded_not_fatal(tmp_path: Path) -> None:

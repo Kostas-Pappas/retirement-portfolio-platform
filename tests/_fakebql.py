@@ -1,7 +1,9 @@
 """A fake ``bql.Service`` for tests: answers the downloader's string queries with synthetic data.
 
-Response layout follows the BQL convention the normaliser checks for: an ``ID`` index, ``DATE``
-and ``CURRENCY`` metadata columns, and a value column named after the response item.
+Response layout follows what real BQuant returned for PK's first bundle (2026-12-16): an ``ID``
+index, ``DATE`` and ``CURRENCY`` metadata columns, and a value column named after the full item
+text (e.g. ``px_last(dates=range(...),fill=NA,ca_adj=RAW)``). Corporate-action queries return
+one all-empty placeholder row per security without events.
 """
 
 from __future__ import annotations
@@ -27,6 +29,24 @@ securities:
   - {id: "ESTRON Index", role: rate}
   - {id: "CPTFEMU Index", role: macro}
 """
+
+DIV_COLS = [
+    "EX_DATE", "DATE", "PAY_DATE", "FREQUENCY", "DECLARED_DATE", "TYPE", "CURRENCY",
+    "NET_GROSS", "ACT_EST_DEC", "STATUS", "RECORD_DATE",
+]  # fmt: skip
+SPLIT_COLS = ["DATE", "EFFECTIVE_DATE", "ANNOUNCED_DATE"]
+
+
+def dividend_rows(sid: str, rows: list[dict[str, Any]]) -> pd.DataFrame:
+    """Real-layout dividends() rows; each dict sets EX_DATE, DECLARED_DATE, amount, ..."""
+    full = [{**dict.fromkeys(DIV_COLS), "dividends": None, **r} for r in rows]
+    return pd.DataFrame(full, index=pd.Index([sid] * len(rows), name="ID"))
+
+
+def split_rows(sid: str, rows: list[dict[str, Any]]) -> pd.DataFrame:
+    full = [{**dict.fromkeys(SPLIT_COLS), "stock_splits": None, **r} for r in rows]
+    return pd.DataFrame(full, index=pd.Index([sid] * len(rows), name="ID"))
+
 
 CCY = {
     "EUNL GY Equity": "EUR",
@@ -66,10 +86,11 @@ class FakeBql:
         ids = re.findall(r"'([^']+)'", ids_s)
         if item in self.fail:
             raise RuntimeError(f"simulated BQL error for {item}")
-        df = self._frame(item, args, ids)
+        name = f"{item}({args})"
+        df = self._frame(item, args, ids).rename(columns={item: name})
         if self.tweak is not None:
-            df = self.tweak(item, df)
-        return [Item(item, df)]
+            df = self.tweak(item, df.rename(columns={name: item})).rename(columns={item: name})
+        return [Item(name, df)]
 
     def _frame(self, item: str, args: str, ids: list[str]) -> pd.DataFrame:
         static: dict[str, Callable[[str], Any]] = {
@@ -89,11 +110,11 @@ class FakeBql:
             return pd.DataFrame(
                 {item: [static[item](i) for i in ids]}, index=pd.Index(ids, name="ID")
             )
-        if item == "dividends" or item == "stock_splits":
-            cols = ["Ex Date", "Pay Date", "Declared Date", "Amount", "Currency"]
-            if item == "stock_splits":
-                cols = ["Effective Date", "Ratio"]
-            return pd.DataFrame(columns=cols, index=pd.Index([], name="ID"))
+        if item in ("dividends", "stock_splits"):
+            cols = DIV_COLS if item == "dividends" else SPLIT_COLS
+            return pd.DataFrame(
+                {c: [None] * len(ids) for c in [*cols, item]}, index=pd.Index(ids, name="ID")
+            )
         lo, hi = re.search(r"range\(([\d-]+),([\d-]+)\)", args).groups()  # type: ignore[union-attr]
         rows = []
         for k, i in enumerate(ids):

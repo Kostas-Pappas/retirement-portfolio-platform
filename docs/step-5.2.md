@@ -45,9 +45,10 @@ The bundle stores the raw BQL responses. All interpretation happens at ingest, i
 | `bundle_integrity` (format, checksums, unlisted files, unsafe paths) | critical |
 | `query_failed` (required query) / (optional query) | critical / warning |
 | `schema` (unexpected BQL column layout) | critical |
-| `unknown_security`, `duplicate_key`, `bad_value` (non-finite or non-positive price) | critical |
+| `unknown_security`, `duplicate_key`, `bad_value` (non-finite value; non-positive price, except for rates, which can be negative) | critical |
+| `partial_error` (BQL's "Partial Errors" column names an id) on a required / optional query | critical / warning |
 | `isin_mismatch`, `currency_mismatch` (vs the spec and vs price currency), `no_data` | critical |
-| `macro_date_convention` (HICP not dated at month end), `missing_observations` (gap > 5 business days), `stale_price` (5+ identical closes), `jump_without_corporate_action` (> 8 robust σ, no dividend/split within 2 days), `bid_above_ask`, `tr_vs_price_unexplained` (TR and price return differ > 20bp with no dividend), `revision` | warning |
+| `macro_date_convention` (HICP not dated at month end), `missing_observations` (gap > 5 business days), `stale_price` (5+ identical closes), `jump_without_corporate_action` (> 8 robust σ, no dividend/split within 2 days, and no other ETF or index moving the same way by at least half as much within a day), `bid_above_ask`, `tr_vs_price_unexplained` (TR and price return differ > 20bp with no dividend), `revision` | warning |
 | `availability_unknown` | info |
 
 Rates and macro series are excluded from the gap, stale and jump checks. **Not in 5.2** (their data comes later): exchange holiday calendars, proxy splice continuity, holdings-weight sums (step 5.4).
@@ -55,7 +56,13 @@ Rates and macro series are excluded from the gap, stale and jump checks. **Not i
 ## BQL items used (each checked in the BQL data-item catalogue)
 `name`, `crncy`, `security_typ`, `id_isin`, `exch_code`, `fund_expense_ratio`, `fund_euro_direct_ucits`, `fund_incept_dt`, `replication_strategy`, `fund_domicile_typ`, `cntry_of_domicile`; `px_last`, `px_bid`, `px_ask` (`dates`, `fill`, `ca_adj`), `px_volume`, `tot_return_index_gross_dvds` (`dates`, `fill`), `fund_total_assets` (`dates`, `per`, `fill`); `dividends(ex_date=range(...))`; `stock_splits(effective_date=range(...))`; `eco_release_dt(dates=...)`.
 
-## Not verified until the first real bundle
+## Confirmed by PK's first real bundle (2026-12-16, `bq-20261216T101106Z-962d01c1`)
+- All 20 queries returned data. Value columns are named after the full BQL item text, and the response name matches them.
+- `dividends()` columns: `ID, EX_DATE, DATE, PAY_DATE, FREQUENCY, DECLARED_DATE, TYPE, CURRENCY, NET_GROSS, ACT_EST_DEC, STATUS, RECORD_DATE` + the amount column. `stock_splits()`: `ID, DATE, EFFECTIVE_DATE, ANNOUNCED_DATE` + the response column. Securities without events come back as one empty placeholder row, which ingest drops and counts.
+- €STR was negative from October 2019 to mid-2022: rates are exempt from the positivity rule.
+- `reference__crncy` can carry a "Partial Errors" column: now surfaced per id.
+
+## Still to verify
 - The tickers in `config/bquant/test-universe.yaml` (ISIN and currency checks will catch a wrong listing).
 - The `ca_adj` value `RAW`: the catalogue lists the parameter, not its allowed values. It is passed to prices and to `dividends()` (whose default is `FULL`), so dividend amounts are not split-adjusted against raw prices.
 - That HICP observations are dated at period end (otherwise they are excluded from strict runs and flagged).

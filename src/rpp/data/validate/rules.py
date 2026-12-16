@@ -19,6 +19,8 @@ from rpp.data.validate.issues import Issue, Severity
 
 POSITIVE_FIELDS = ("px_last", "px_bid", "px_ask", "tot_return_index_gross_dvds")
 DAILY_ROLES = ("etf_listing", "index", "fx")  # rates can sit flat; macro is monthly
+SIGNED_ROLES = ("rate",)  # rates can be negative (EUR STR 2019-2022): only finiteness is checked
+MARKET_ROLES = ("etf_listing", "index")  # peers that explain market-wide moves
 
 
 @dataclass(frozen=True)
@@ -27,6 +29,8 @@ class Thresholds:
     stale_run_days: int = 5
     jump_robust_sigmas: float = 8.0
     corporate_action_window_days: int = 2
+    peer_window_days: int = 1  # a peer's move on the same day, or one day either side
+    peer_min_ratio: float = 0.5  # the peer moved the same way by at least half as much
     tr_unexplained_distribution: float = 0.002  # 20bp in one day with no dividend on record
     max_examples: int = 5
 
@@ -42,11 +46,16 @@ def run_rules(bundle: Bundle, canon: Canonical, th: Thresholds) -> list[Issue]:
     out += _duplicates(px)
     if out:  # identity or uniqueness broken: series checks would be meaningless
         return out
-    out += _bad_values(px)
+    out += _bad_values(px, [i for i, s in spec.items() if s.get("role") in SIGNED_ROLES])
     out += _identity(spec, canon.reference, px)
     out += _missing_series(spec, px)
     last = px[px["field"] == "px_last"]
     events = _event_dates(canon)
+    market = {
+        str(sid): _log_returns(g)
+        for sid, g in last.groupby("id")
+        if spec.get(str(sid), {}).get("role") in MARKET_ROLES
+    }
     for sid, g in last.groupby("id"):
         role = spec.get(str(sid), {}).get("role")
         if role not in DAILY_ROLES:
@@ -54,7 +63,8 @@ def run_rules(bundle: Bundle, canon: Canonical, th: Thresholds) -> list[Issue]:
         s = g.set_index(pd.to_datetime(g["value_date"]))["value"].sort_index()
         out += _gaps(str(sid), s, th)
         out += _stale(str(sid), s, th)
-        out += _jumps(str(sid), s, events.get(str(sid), []), th)
+        peers = {k: v for k, v in market.items() if k != str(sid)} if role in MARKET_ROLES else {}
+        out += _jumps(str(sid), s, events.get(str(sid), []), peers, th)
     out += _bid_ask(px, th)
     out += _tr_vs_pr(px, canon.dividends, th)
     macro_ids = [i for i, s in spec.items() if s.get("role") == "macro"]
@@ -117,14 +127,11 @@ def _duplicates(px: pd.DataFrame) -> list[Issue]:
     ]
 
 
-def _bad_values(px: pd.DataFrame) -> list[Issue]:
+def _bad_values(px: pd.DataFrame, signed_ids: list[str]) -> list[Issue]:
     out: list[Issue] = []
     v = px["value"].astype("float64")
-    bad = (
-        (~np.isfinite(v))
-        | (px["field"].isin(POSITIVE_FIELDS) & (v <= 0))
-        | (v < 0) & (px["field"] == "px_volume")
-    )
+    must_be_positive = px["field"].isin(POSITIVE_FIELDS) & ~px["id"].isin(signed_ids)
+    bad = (~np.isfinite(v)) | (must_be_positive & (v <= 0)) | (v < 0) & (px["field"] == "px_volume")
     for (sid, fld), g in px[bad].groupby(["id", "field"]):
         out.append(
             Issue(
@@ -243,7 +250,29 @@ def _stale(sid: str, s: pd.Series, th: Thresholds) -> list[Issue]:
     ]
 
 
-def _jumps(sid: str, s: pd.Series, events: list[pd.Timestamp], th: Thresholds) -> list[Issue]:
+def _log_returns(g: pd.DataFrame) -> pd.Series:
+    s = g.set_index(pd.to_datetime(g["value_date"]))["value"].sort_index()
+    s = s[s > 0]
+    return np.log(s).diff().dropna()
+
+
+def _market_wide(d: pd.Timestamp, r: float, peers: dict[str, pd.Series], th: Thresholds) -> bool:
+    """A peer (another ETF listing or index) moved the same way by at least half as much."""
+    w = pd.Timedelta(days=th.peer_window_days)
+    for p in peers.values():
+        near = p[(p.index >= d - w) & (p.index <= d + w)]
+        if ((np.sign(near) == np.sign(r)) & (near.abs() >= th.peer_min_ratio * abs(r))).any():
+            return True
+    return False
+
+
+def _jumps(
+    sid: str,
+    s: pd.Series,
+    events: list[pd.Timestamp],
+    peers: dict[str, pd.Series],
+    th: Thresholds,
+) -> list[Issue]:
     s = s[s > 0]  # non-positive prices are already a critical issue
     r = np.log(s).diff().dropna()
     if len(r) < 20:
@@ -253,7 +282,11 @@ def _jumps(sid: str, s: pd.Series, events: list[pd.Timestamp], th: Thresholds) -
         return []
     big = r[np.abs(r) > th.jump_robust_sigmas * mad]
     w = pd.Timedelta(days=th.corporate_action_window_days)
-    unexplained = [d for d in big.index if not any(abs(d - e) <= w for e in events)]
+    unexplained = [
+        d
+        for d in big.index
+        if not any(abs(d - e) <= w for e in events) and not _market_wide(d, big[d], peers, th)
+    ]
     if not unexplained:
         return []
     ex = [f"{d.date()} ({big[d]:+.1%})" for d in unexplained[: th.max_examples]]
@@ -262,7 +295,8 @@ def _jumps(sid: str, s: pd.Series, events: list[pd.Timestamp], th: Thresholds) -
             "jump_without_corporate_action",
             Severity.WARNING,
             f"{len(unexplained)} daily moves above {th.jump_robust_sigmas} robust sigmas with no "
-            f"dividend or split within {th.corporate_action_window_days} days: {ex}",
+            f"dividend or split within {th.corporate_action_window_days} days and no matching "
+            f"move in another ETF or index: {ex}",
             id=sid,
             value_date=str(unexplained[0].date()),
             count=len(unexplained),

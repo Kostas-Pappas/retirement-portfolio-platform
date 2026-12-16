@@ -69,26 +69,36 @@ PRICE_COLUMNS = [
 REFERENCE_COLUMNS = ["id", "field", "value", "available_at", "available_at_source"]
 DIVIDEND_COLUMNS = [
     "id", "ex_date", "pay_date", "record_date", "declared_date", "amount", "currency",
-    "dividend_type", "raw", "available_at", "available_at_source",
+    "dividend_type", "frequency", "net_gross", "act_est", "status", "raw",
+    "available_at", "available_at_source",
 ]  # fmt: skip
-SPLIT_COLUMNS = ["id", "effective_date", "raw", "available_at", "available_at_source"]
+SPLIT_COLUMNS = [
+    "id", "effective_date", "declared_date", "ratio", "raw", "available_at", "available_at_source",
+]  # fmt: skip
 MACRO_RELEASE_COLUMNS = ["id", "value_date", "release_date"]
 
-# Candidate raw column names (case-insensitive) for the event datasets. BQL's column names for
-# dividends() and stock_splits() are confirmed by the first bundle; until then an unmatched
-# layout is a critical schema issue, never a guess.
+# Raw column names (case-insensitive) for the event datasets, as returned by BQL in PK's first
+# real bundle (2026-12-16): dividends() -> ID, EX_DATE, DATE, PAY_DATE, FREQUENCY, DECLARED_DATE,
+# TYPE, CURRENCY, NET_GROSS, ACT_EST_DEC, STATUS, RECORD_DATE + the amount in the column named
+# after the response; stock_splits() -> ID, DATE, EFFECTIVE_DATE, ANNOUNCED_DATE + the response
+# column. A layout without the required columns is a critical schema issue, never a guess.
 _DIV_CANDIDATES: dict[str, tuple[str, ...]] = {
-    "ex_date": ("ex_date", "ex date", "exdate"),
-    "pay_date": ("pay_date", "payable_date", "pay date", "payable date"),
-    "record_date": ("record_date", "record date"),
-    "declared_date": ("declared_date", "declared date", "announced_date", "announcement date"),
-    "amount": ("amount", "dividend_amount", "dividend amount", "value"),
-    "currency": ("currency", "crncy"),
-    "dividend_type": ("dividend_type", "type", "dividend type"),
+    "ex_date": ("ex_date",),
+    "pay_date": ("pay_date",),
+    "record_date": ("record_date",),
+    "declared_date": ("declared_date",),
+    "currency": ("currency",),
+    "dividend_type": ("type",),
+    "frequency": ("frequency",),
+    "net_gross": ("net_gross",),
+    "act_est": ("act_est_dec",),
+    "status": ("status",),
 }
 _SPLIT_CANDIDATES: dict[str, tuple[str, ...]] = {
-    "effective_date": ("effective_date", "effective date", "date")
+    "effective_date": ("effective_date",),
+    "declared_date": ("announced_date",),
 }
+_PARTIAL_ERRORS = ("partial errors", "partial_errors")
 
 
 def _col(df: pd.DataFrame, *names: str) -> str | None:
@@ -147,11 +157,13 @@ def normalize(
         if id_col is None:
             issues.append(_schema(q, "no ID column", df))
             continue
+        df, partial = _partial_errors(df, q, id_col)
+        issues += partial
         if q.dataset in ("dividends", "splits"):
             cands: dict[str, tuple[str, ...]] = (
                 _DIV_CANDIDATES if q.dataset == "dividends" else _SPLIT_CANDIDATES
             )
-            part = _events(df, q, id_col, cands, rules, issues)
+            part = _events(df, q, id_col, cands, rules, issues, dropped)
             if part is not None:
                 (div_parts if q.dataset == "dividends" else split_parts).append(part)
             continue
@@ -253,18 +265,27 @@ def _events(
     cands: dict[str, tuple[str, ...]],
     rules: IngestRules,
     issues: list[Issue],
+    dropped: dict[str, int],
 ) -> pd.DataFrame | None:
     found = {k: _col(df, *v) for k, v in cands.items()}
-    if q.response_name and found.get("amount") is None and q.dataset == "dividends":
-        found["amount"] = q.response_name if q.response_name in df.columns else None
-    required = ("ex_date", "amount") if q.dataset == "dividends" else ("effective_date",)
+    value_key = "amount" if q.dataset == "dividends" else "ratio"
+    found[value_key] = q.response_name if q.response_name in df.columns else None
+    anchor = "ex_date" if q.dataset == "dividends" else "effective_date"
+    required = (anchor, value_key) if q.dataset == "dividends" else (anchor,)
     if len(df) and any(found.get(k) is None for k in required):
         issues.append(_schema(q, f"needs columns for {required}; mapping must be confirmed", df))
         return None
+    if len(df):
+        # BQL returns placeholder rows (no date, no value) for securities without events.
+        empty = df[found[anchor]].isna() & (
+            df[found[value_key]].isna() if found.get(value_key) else True
+        )
+        dropped[q.query_id] = int(empty.sum())
+        df = df[~empty]
     out = pd.DataFrame({"id": df[id_col].astype(str)})
-    for k in cands:
+    for k in (*cands, value_key):
         c = found.get(k)
-        if k == "amount":
+        if k == value_key:
             out[k] = pd.to_numeric(df[c], errors="coerce") if c else np.nan
         elif k.endswith("_date"):
             out[k] = pd.to_datetime(df[c], errors="coerce").dt.normalize() if c else pd.NaT
@@ -281,12 +302,32 @@ def _events(
         source = pd.Series(UNKNOWN, index=df.index)
     # Fallback when Bloomberg gives no announcement date: a dividend or split is certainly
     # public by its ex / effective date (00:00 UTC).
-    anchor = "ex_date" if q.dataset == "dividends" else "effective_date"
     fallback = pd.Series(pd.to_datetime(out[anchor]), index=df.index).dt.tz_localize("UTC")
     use_fb = avail.isna() & fallback.notna()
     out["available_at"] = avail.where(~use_fb, fallback).to_numpy()
     out["available_at_source"] = source.where(~use_fb, f"rule:{anchor}").to_numpy()
     return out
+
+
+def _partial_errors(
+    df: pd.DataFrame, q: QueryRecord, id_col: str
+) -> tuple[pd.DataFrame, list[Issue]]:
+    """BQL adds a 'Partial Errors' column when an item fails for some ids: surface it."""
+    col = _col(df, *_PARTIAL_ERRORS)
+    if col is None:
+        return df, []
+    bad = df[col].notna() & df[col].astype(str).str.strip().ne("")
+    issues = [
+        Issue(
+            "partial_error",
+            Severity.CRITICAL if q.required else Severity.WARNING,
+            f"{q.query_id}: Bloomberg reported an error for this id: {msg}",
+            id=str(sid),
+            count=int(n),
+        )
+        for (sid, msg), n in df[bad].groupby([id_col, col]).size().items()
+    ]
+    return df.drop(columns=[col]), issues
 
 
 def _schema(q: QueryRecord, why: str, df: pd.DataFrame) -> Issue:
