@@ -89,7 +89,8 @@ def create_snapshot(workspace: Workspace, engine: Engine) -> Path:
                     tar.add(run_dir / rel, arcname=arc)
             if workspace.bundles_dir.is_dir():
                 for p in sorted(workspace.bundles_dir.rglob("*")):
-                    if p.is_file():
+                    rel_parts = p.relative_to(workspace.bundles_dir).parts
+                    if p.is_file() and not rel_parts[0].startswith("_staging-"):
                         arc = f"bundles/{p.relative_to(workspace.bundles_dir).as_posix()}"
                         files[arc] = sha256_file(p)
                         tar.add(p, arcname=arc)

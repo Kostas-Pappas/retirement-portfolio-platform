@@ -7,8 +7,9 @@ the first bundle also shows which Bloomberg items work for which securities.
 
 Every data item used below was checked against the BQL data-item catalogue (name and parameter
 names). Two parameter *values* are not confirmed by the catalogue and are therefore set in the
-spec, not here: ``price_ca_adj`` (default ``RAW``, unadjusted tradable prices for the ledger) and
-the security tickers. The first bundle confirms or rejects them.
+spec, not here: ``price_ca_adj`` (default ``RAW``, unadjusted tradable prices for the ledger;
+also passed to ``dividends()``, whose catalogue default is ``FULL``, so amounts match prices)
+and the security tickers. The first bundle confirms or rejects them.
 
 Dependencies inside BQuant: the standard library, pandas, a Parquet engine (pyarrow) and PyYAML.
 It never installs or upgrades anything (numpy must not change in BQuant).
@@ -114,7 +115,11 @@ FIELD_PLAN: tuple[FieldPlan, ...] = (
     ),
     # Corporate actions.
     FieldPlan(
-        "dividends", "dividends", "dividends(ex_date=range({start},{end}))", ("etf_listing",), False
+        "dividends",
+        "dividends",
+        "dividends(ex_date=range({start},{end}),ca_adj={ca_adj})",
+        ("etf_listing",),
+        False,
     ),
     FieldPlan(
         "splits",

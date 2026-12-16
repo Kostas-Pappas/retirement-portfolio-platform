@@ -25,7 +25,7 @@ def test_build_queries_exact_bql_text() -> None:
     )
     assert qs["reference__id_isin"]["ids"] == ["EUNL GY Equity", "IWDA LN Equity"]
     assert qs["dividends__dividends"]["bql"].startswith(
-        "get(dividends(ex_date=range(2023-01-02,2023-12-29)))"
+        "get(dividends(ex_date=range(2023-01-02,2023-12-29),ca_adj=RAW))"
     )
     assert qs["prices__px_last"]["required"] and not qs["prices__px_bid"]["required"]
     assert qs["macro_release__eco_release_dt"]["ids"] == ["CPTFEMU Index"]

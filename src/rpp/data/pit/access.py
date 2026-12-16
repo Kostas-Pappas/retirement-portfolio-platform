@@ -6,15 +6,17 @@ several vintages (one per bundle).
 
 :func:`as_of` gives the view a decision at ``decision_ts`` may use: rows with
 ``available_at <= decision_ts``; in strict mode rows of unknown availability are excluded. Where
-several bundles hold the same key, the earliest-ingested vintage is used, because it is the
-closest evidence of what was known first. A later bundle that changed a value is reported as a
-revision at ingest.
+several vintages of a key are available, the latest-ingested one is used. A changed value from a
+later bundle is stamped at ingest as available only from that bundle's creation, so corrections
+flow in without look-ahead. Note that a first download already holds Bloomberg's current
+(possibly revised) values: vintages start at the first bundle, not at first publication.
 """
 
 from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import duckdb
 import pandas as pd
@@ -49,7 +51,9 @@ def load_table(ws: Workspace, table: str) -> pd.DataFrame:
         return pd.DataFrame()
     con = duckdb.connect(":memory:")
     try:
-        rel = con.read_parquet([str(f) for f in files], union_by_name=True)
+        # duckdb 1.0's stubs type the path as str, though lists are accepted at runtime.
+        reader: Any = con.read_parquet
+        rel = reader([str(f) for f in files], union_by_name=True)
         return rel.df()
     finally:
         con.close()
@@ -69,4 +73,4 @@ def as_of(
     if not strict:
         usable |= avail.isna()
     out = df[usable].sort_values("ingested_at", kind="stable")
-    return out.drop_duplicates(TABLE_KEYS[table], keep="first").reset_index(drop=True)
+    return out.drop_duplicates(TABLE_KEYS[table], keep="last").reset_index(drop=True)

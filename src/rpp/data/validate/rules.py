@@ -57,16 +57,31 @@ def run_rules(bundle: Bundle, canon: Canonical, th: Thresholds) -> list[Issue]:
         out += _jumps(str(sid), s, events.get(str(sid), []), th)
     out += _bid_ask(px, th)
     out += _tr_vs_pr(px, canon.dividends, th)
-    unknown = int((canon.dividends["available_at_source"] == UNKNOWN).sum()) + int(
-        (canon.splits["available_at_source"] == UNKNOWN).sum()
+    macro_ids = [i for i, s in spec.items() if s.get("role") == "macro"]
+    odd = px[px["id"].isin(macro_ids) & (px["available_at_source"] == UNKNOWN)]
+    for sid, g in odd.groupby("id"):
+        out.append(
+            Issue(
+                "macro_date_convention",
+                Severity.WARNING,
+                f"{len(g)} observations not dated at month end: the publication-lag rule assumes "
+                "period-end dates, so these rows have unknown availability until confirmed",
+                id=str(sid),
+                value_date=str(pd.Timestamp(g["value_date"].iloc[0]).date()),
+                count=len(g),
+            )
+        )
+    unknown = sum(
+        int((t["available_at_source"] == UNKNOWN).sum())
+        for t in (px, canon.dividends, canon.splits)
     )
     if unknown:
         out.append(
             Issue(
                 "availability_unknown",
                 Severity.INFO,
-                f"{unknown} corporate-action rows have no availability date and are excluded "
-                "from strict point-in-time runs",
+                f"{unknown} rows have no availability date and are excluded from strict "
+                "point-in-time runs",
                 count=unknown,
             )
         )

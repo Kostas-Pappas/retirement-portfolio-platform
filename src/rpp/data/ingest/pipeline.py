@@ -8,9 +8,11 @@ hashed, recoverable and included in snapshots:
 * any critical issue: run kind ``ingest-rejected`` with the report only. Nothing it contains is
   readable as data.
 
-Re-ingesting a bundle that is already ingested is refused, and a bundle id reused with different
-content is a critical issue. Existing records are never overwritten: a later bundle that changes
-a value is stored as a new vintage and reported as a revision.
+Re-ingesting a bundle that is already ingested is refused (``AlreadyIngestedError``, exit code
+2, no run is written); so is a bundle id reused with different content. Existing records are
+never overwritten: a later bundle that changes a price is stored as a new vintage, reported as a
+revision, and stamped ``available_at = max(rule time, bundle created_at)`` with source
+``revision:bundle_created_at``, because nothing shows the correction was public earlier.
 """
 
 from __future__ import annotations
@@ -72,7 +74,9 @@ def ingest_bundle(
         canon, issues = normalize(bundle, rules, ingested_at)
         issues += run_rules(bundle, canon, th)
         if not has_critical(issues):
-            issues += _revisions(ws, canon)
+            created = pd.Timestamp(bundle.manifest["created_at"])
+            created = created.tz_localize("UTC") if created.tzinfo is None else created
+            issues += _revisions(ws, canon, created)
         return _publish(ws, bundle, bundle.bundle_id, canon, issues, rules, th)
 
 
@@ -81,7 +85,8 @@ def ingested_bundles(ws: Workspace) -> list[dict[str, Any]]:
     with open_reader(ws) as reader:
         for kind in (INGEST_KIND, REJECTED_KIND):
             for r in reader.completed_runs(kind):
-                meta = json.loads((reader.open_completed(r.run_id) / MANIFEST_NAME).read_text())
+                run_dir = reader.open_completed(r.run_id, verify=False)  # metadata only
+                meta = json.loads((run_dir / MANIFEST_NAME).read_text())
                 out.append({"run_id": r.run_id, "kind": kind, **meta["metadata"]})
     return sorted(out, key=lambda d: str(d.get("ingested_at")))
 
@@ -99,23 +104,34 @@ def _refuse_duplicate(ws: Workspace, bundle: Bundle) -> None:
         )
 
 
-def _revisions(ws: Workspace, canon: Canonical) -> list[Issue]:
+def _revisions(ws: Workspace, canon: Canonical, bundle_created: pd.Timestamp) -> list[Issue]:
+    """Compare prices with the latest earlier vintage; stamp changed values as known late."""
     old = load_table(ws, "prices")
     if old.empty or canon.prices.empty:
         return []
     key = ["id", "field", "value_date"]
-    old = old.sort_values("ingested_at").drop_duplicates(key, keep="last")
-    j = canon.prices.merge(old[[*key, "value"]], on=key, suffixes=("", "_old"))
+    old = old.sort_values("ingested_at", kind="stable").drop_duplicates(key, keep="last")
+    old = old.assign(value_date=pd.to_datetime(old["value_date"]))
+    new = canon.prices.assign(value_date=pd.to_datetime(canon.prices["value_date"]))
+    j = new.reset_index().merge(old[[*key, "value"]], on=key, suffixes=("", "_old"))
     changed = j[(j["value"] - j["value_old"]).abs() > 1e-9 * j["value_old"].abs().clip(lower=1)]
+    if changed.empty:
+        return []
+    idx = changed["index"].to_numpy()
+    px = canon.prices
+    stamped = pd.to_datetime(px.loc[idx, "available_at"], utc=True).clip(lower=bundle_created)
+    px.loc[idx, "available_at"] = stamped.to_numpy()
+    px.loc[idx, "available_at_source"] = "revision:bundle_created_at"
     out = []
     for (sid, fld), g in changed.groupby(["id", "field"]):
         out.append(
             Issue(
                 "revision",
                 Severity.WARNING,
-                f"{fld}: {len(g)} values differ from earlier bundles (kept as new vintages)",
+                f"{fld}: {len(g)} values differ from earlier bundles (kept as new vintages, "
+                f"available only from this bundle's creation, {bundle_created.isoformat()})",
                 id=str(sid),
-                value_date=str(g["value_date"].iloc[0]),
+                value_date=str(pd.Timestamp(g["value_date"].iloc[0]).date()),
                 count=len(g),
             )
         )
@@ -184,6 +200,8 @@ def _write_parquet(df: pd.DataFrame, path: Path) -> None:
 
 def _keep_bundle(ws: Workspace, bundle: Bundle) -> None:
     """Copy the raw bundle into ``bundles/<bundle_id>/`` atomically; reuse an identical copy."""
+    for leftover in ws.bundles_dir.glob("_staging-*"):  # from an interrupted earlier ingest
+        shutil.rmtree(leftover, ignore_errors=True)
     final = ws.bundles_dir / bundle.bundle_id
     if final.exists():
         existing = open_bundle(final)

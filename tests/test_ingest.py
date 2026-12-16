@@ -40,7 +40,11 @@ def test_clean_bundle_is_accepted_and_readable(ws: Workspace, tmp_path: Path) ->
     px = load_table(ws, "prices")
     last = px[(px["id"] == "EUNL GY Equity") & (px["field"] == "px_last")]
     assert len(last) == 260 and (last["currency"] == "EUR").all()
-    assert set(px["available_at_source"]) == {"rule:close_plus_1d", "rule:lag_45d"}
+    assert set(px["available_at_source"]) == {
+        "rule:close_plus_1d",
+        "rule:lag_45d",
+        "rule:t_plus_36h",
+    }
     ref = load_table(ws, "reference")
     isin = ref[(ref["id"] == "EUNL GY Equity") & (ref["field"] == "id_isin")]["value"]
     assert list(isin) == ["IE00B4L5Y983"]
@@ -156,18 +160,70 @@ def test_bid_above_ask_and_optional_failure_warn(ws: Workspace, tmp_path: Path) 
     assert {"bid_above_ask", "query_failed"} <= _rules(_report(res.run_dir))
 
 
-def test_revision_keeps_both_vintages(ws: Workspace, tmp_path: Path) -> None:
-    ingest_bundle(ws, _bundle(tmp_path, name="a"))
+def test_revision_is_new_vintage_known_only_from_its_bundle(ws: Workspace, tmp_path: Path) -> None:
+    first = ingest_bundle(ws, _bundle(tmp_path, name="a"))
     bump = _tweak("px_last", lambda d: d.assign(px_last=d["px_last"] * 1.001))
     res = ingest_bundle(ws, _bundle(tmp_path, bump, name="b"))
     assert res.accepted and "revision" in _rules(_report(res.run_dir))
     px = load_table(ws, "prices")
     key = (px["id"] == "EUNL GY Equity") & (px["field"] == "px_last")
     assert px[key]["bundle_id"].nunique() == 2  # nothing overwritten
-    first = px[key].sort_values("ingested_at").iloc[0]
-    view = as_of(px, "prices", datetime(2024, 1, 1, tzinfo=UTC))
-    kept = view[(view["id"] == "EUNL GY Equity") & (view["field"] == "px_last")]
-    assert kept["bundle_id"].nunique() == 1 and kept["bundle_id"].iloc[0] == first["bundle_id"]
+    revised = px[key & (px["bundle_id"] == res.bundle_id)]
+    assert set(revised["available_at_source"]) == {"revision:bundle_created_at"}
+
+    def served(ts: datetime) -> set[str]:
+        view = as_of(px, "prices", ts)
+        v = view[(view["id"] == "EUNL GY Equity") & (view["field"] == "px_last")]
+        return set(v["bundle_id"])
+
+    # Before the second bundle existed, only the first vintage was knowable ...
+    assert served(datetime(2024, 1, 1, tzinfo=UTC)) == {first.bundle_id}
+    # ... afterwards the correction is served.
+    assert served(datetime(2100, 1, 1, tzinfo=UTC)) == {res.bundle_id}
+
+
+def test_macro_dates_not_at_month_end_are_not_given_the_lag_rule(
+    ws: Workspace, tmp_path: Path
+) -> None:
+    def month_start(d: pd.DataFrame) -> pd.DataFrame:
+        m = d.index == "CPTFEMU Index"
+        d = d.copy()
+        d.loc[m, "DATE"] = d.loc[m, "DATE"] - pd.offsets.MonthBegin(1)
+        return d
+
+    res = ingest_bundle(ws, _bundle(tmp_path, _tweak("px_last", month_start)))
+    assert res.accepted and "macro_date_convention" in _rules(_report(res.run_dir))
+    px = load_table(ws, "prices")
+    hicp = px[px["id"] == "CPTFEMU Index"]
+    assert set(hicp["available_at_source"]) == {"unknown"}
+    assert (
+        as_of(px, "prices", datetime(2024, 6, 1, tzinfo=UTC)).query("id == 'CPTFEMU Index'").empty
+    )
+
+
+def test_corporate_actions_without_announcement_date_use_ex_or_effective_date(
+    ws: Workspace, tmp_path: Path
+) -> None:
+    div = pd.DataFrame(
+        {"Ex Date": [pd.Timestamp("2023-05-10")], "Amount": [0.4], "Currency": ["EUR"]},
+        index=pd.Index(["EUNL GY Equity"], name="ID"),
+    )
+    split = pd.DataFrame(
+        {"Effective Date": [pd.Timestamp("2023-07-03")], "Ratio": [2.0]},
+        index=pd.Index(["EUNL GY Equity"], name="ID"),
+    )
+    fake = FakeBql(
+        tweak=lambda it, d: div if it == "dividends" else split if it == "stock_splits" else d
+    )
+    res = ingest_bundle(ws, _bundle(tmp_path, fake))
+    assert res.accepted
+    divs, splits = load_table(ws, "dividends"), load_table(ws, "splits")
+    assert list(divs["available_at_source"]) == ["rule:ex_date"]
+    assert list(splits["available_at_source"]) == ["rule:effective_date"]
+    for table, df, day in (("dividends", divs, "2023-05-10"), ("splits", splits, "2023-07-03")):
+        before = datetime.fromisoformat(day + "T00:00:00+00:00") - pd.Timedelta(seconds=1)
+        assert as_of(df, table, before).empty
+        assert len(as_of(df, table, datetime.fromisoformat(day + "T00:00:00+00:00"))) == 1
 
 
 def test_late_dividend_record_is_invisible_before_it_is_known(

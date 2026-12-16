@@ -23,14 +23,18 @@ The bundle stores the raw BQL responses. All interpretation happens at ingest, i
 ## Design
 - **One data item per query**, as a BQL string (`get(<item>(...)) for([...])`). The exact text is in the manifest. A failing optional query is recorded and the download continues; a failing **required** query (`crncy`, `id_isin`, `px_last`) makes ingestion reject the bundle.
 - **Ingest = one published run.** Accepted: run kind `ingest` with `data/{reference,prices,dividends,splits,macro_release}.parquet`, the report and the bundle manifest; the raw bundle is kept in `bundles/<bundle_id>/`. Rejected: run kind `ingest-rejected` with the report only. Both are atomic, hashed and included in snapshots.
-- **Vintages.** Re-ingesting the same bundle is refused. A later bundle that changes a value is stored alongside and reported as a `revision` warning. `as_of` uses the earliest-ingested vintage per key: the closest evidence of what was known first.
+- **Vintages.** Re-ingesting the same bundle is refused. A later bundle that changes a price is stored alongside, reported as a `revision` warning, and stamped `available_at = max(rule time, bundle created_at)` (`revision:bundle_created_at`): nothing shows the correction was public earlier. `as_of` serves the latest vintage available at the decision time, so corrections flow in without look-ahead. A first download already holds Bloomberg's current (possibly revised) values; vintages start at the first bundle, not at first publication.
 
 ## Point-in-time rules (defaults, recorded in every ingest run; for PK's review)
 | Data | `available_at` | Source label |
 |---|---|---|
 | Daily prices, TR index, bid/ask, volume, AUM | value date + 1 day, 00:00 UTC | `rule:close_plus_1d` |
-| Euro-area HICP index level | period date + 45 days | `rule:lag_45d` |
-| Dividends | declared date + 1 day, if Bloomberg returns one | `bloomberg:<column>`, else `unknown` |
+| Rates (€STR: published T+1 ~08:00 CET) | value date + 36 hours | `rule:t_plus_36h` |
+| Euro-area HICP index level, dated at month end | period date + 45 days | `rule:lag_45d` |
+| HICP observation not dated at month end | none until the convention is confirmed | `unknown` (+ warning) |
+| Dividends | declared date + 1 day if Bloomberg returns one, else the ex date 00:00 UTC | `bloomberg:<column>` / `rule:ex_date` |
+| Splits | effective date 00:00 UTC | `rule:effective_date` |
+| A price changed by a later bundle | max(rule, that bundle's creation time) | `revision:bundle_created_at` |
 | Reference data (ISIN, TER, UCITS flag, …) | the download time: current values are never back-dated | `download_time` |
 
 `eco_release_dt` is downloaded but not yet used: what its dates mean (by `RELEASE_STAGE`) must be confirmed from the first bundle. HICP values are Bloomberg's latest (revised) values, not first releases.
@@ -43,7 +47,7 @@ The bundle stores the raw BQL responses. All interpretation happens at ingest, i
 | `schema` (unexpected BQL column layout) | critical |
 | `unknown_security`, `duplicate_key`, `bad_value` (non-finite or non-positive price) | critical |
 | `isin_mismatch`, `currency_mismatch` (vs the spec and vs price currency), `no_data` | critical |
-| `missing_observations` (gap > 5 business days), `stale_price` (5+ identical closes), `jump_without_corporate_action` (> 8 robust σ, no dividend/split within 2 days), `bid_above_ask`, `tr_vs_price_unexplained` (TR and price return differ > 20bp with no dividend), `revision` | warning |
+| `macro_date_convention` (HICP not dated at month end), `missing_observations` (gap > 5 business days), `stale_price` (5+ identical closes), `jump_without_corporate_action` (> 8 robust σ, no dividend/split within 2 days), `bid_above_ask`, `tr_vs_price_unexplained` (TR and price return differ > 20bp with no dividend), `revision` | warning |
 | `availability_unknown` | info |
 
 Rates and macro series are excluded from the gap, stale and jump checks. **Not in 5.2** (their data comes later): exchange holiday calendars, proxy splice continuity, holdings-weight sums (step 5.4).
@@ -53,10 +57,15 @@ Rates and macro series are excluded from the gap, stale and jump checks. **Not i
 
 ## Not verified until the first real bundle
 - The tickers in `config/bquant/test-universe.yaml` (ISIN and currency checks will catch a wrong listing).
-- The `ca_adj` value `RAW`: the catalogue lists the parameter, not its allowed values.
+- The `ca_adj` value `RAW`: the catalogue lists the parameter, not its allowed values. It is passed to prices and to `dividends()` (whose default is `FULL`), so dividend amounts are not split-adjusted against raw prices.
+- That HICP observations are dated at period end (otherwise they are excluded from strict runs and flagged).
 - The column layout of `dividends()` and `stock_splits()` responses: an unmatched layout with rows is a critical `schema` issue, never a guess.
 - That `.df()` responses carry `ID` / `DATE` / `CURRENCY` columns as assumed; a mismatch is a critical `schema` issue.
 - Which pandas / pyarrow / PyYAML versions BQuant has (the notebook checks and stops without installing anything).
 
 ## Dependencies added
-`pandas>=2.2,<3.1`, `pyarrow>=14,<26`, `duckdb>=1.0`. The upper bounds exist because pandas 3.1 and pyarrow 26 require numpy 2 (A3-13 floor is numpy 1.26). The suite passes on the locked set and on the lowest versions (Python 3.11, numpy 1.26.4, pandas 2.2.3, pyarrow 14.0.2, duckdb 1.0.0).
+`pandas>=2.2,<3.1`, `pyarrow>=14,<26`, `duckdb>=1.0`. The upper bounds exist because pandas 3.1 and pyarrow 26 require numpy 2 (A3-13 floor is numpy 1.26). The suite and mypy pass on the locked set and on the lowest versions (Python 3.11, numpy 1.26.4, pandas 2.2.3, pyarrow 14.0.2, duckdb 1.0.0); the two numpy-1.26 CI jobs now install exactly those floors.
+
+## Known gaps (later steps)
+- Static attributes (ISIN, TER, UCITS flag) are only known from the download time, so a strict 2015 backtest cannot see them. Step 5.3/5.4 needs a documented route for static attributes.
+- Revision checks cover prices only, not reference data or corporate actions.

@@ -34,8 +34,11 @@ class IngestRules:
     """Publication rules, recorded in every ingest run's metadata."""
 
     price_available_after_days: int = 1  # close of value_date known by 00:00 UTC next day
+    rate_available_after_hours: int = 36  # e.g. EUR STR for T is published T+1 ~08:00 CET
     macro_publication_lag_days: int = 45  # HICP index level; Eurostat final release ~mid-month+1
     dividend_available_after_days: int = 1  # declared date + 1 day
+    # Fallbacks when Bloomberg gives no announcement date: a dividend or split is certainly
+    # public by its ex / effective date (00:00 UTC).
 
     def as_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -192,14 +195,28 @@ def normalize(
         dropped[q.query_id] = int((~keep).sum())
         vd = pd.to_datetime(df.loc[keep, date_col]).dt.normalize()
         ids = df.loc[keep, id_col].astype(str)
-        is_macro = ids.map(roles).eq("macro")
-        lag = np.where(is_macro, rules.macro_publication_lag_days, rules.price_available_after_days)
-        avail = vd.dt.tz_localize("UTC") + pd.to_timedelta(lag, unit="D")
-        source = np.where(
-            is_macro,
-            f"rule:lag_{rules.macro_publication_lag_days}d",
-            f"rule:close_plus_{rules.price_available_after_days}d",
+        role = ids.map(roles)
+        is_macro = role.eq("macro").to_numpy()
+        is_rate = role.eq("rate").to_numpy()
+        lag_h = np.select(
+            [is_macro, is_rate],
+            [24 * rules.macro_publication_lag_days, rules.rate_available_after_hours],
+            24 * rules.price_available_after_days,
         )
+        avail = vd.dt.tz_localize("UTC") + pd.to_timedelta(lag_h, unit="h")
+        source = np.select(
+            [is_macro, is_rate],
+            [
+                f"rule:lag_{rules.macro_publication_lag_days}d",
+                f"rule:t_plus_{rules.rate_available_after_hours}h",
+            ],
+            f"rule:close_plus_{rules.price_available_after_days}d",
+        ).astype(object)
+        # The macro lag assumes observations dated at period end. Any other date convention is
+        # unconfirmed, so those rows get no availability (excluded from strict runs).
+        odd = is_macro & ~vd.dt.is_month_end.to_numpy()
+        avail = avail.mask(odd)
+        source[odd] = UNKNOWN
         ccy_col = _col(df, "CURRENCY")
         px_parts.append(
             pd.DataFrame(
@@ -258,11 +275,17 @@ def _events(
     if decl:
         dd = pd.to_datetime(df[decl], errors="coerce").dt.normalize()
         avail = dd.dt.tz_localize("UTC") + pd.Timedelta(days=rules.dividend_available_after_days)
-        out["available_at"] = avail
-        out["available_at_source"] = np.where(avail.notna(), f"bloomberg:{decl}", UNKNOWN)
+        source = pd.Series(np.where(avail.notna(), f"bloomberg:{decl}", UNKNOWN), index=df.index)
     else:
-        out["available_at"] = pd.NaT
-        out["available_at_source"] = UNKNOWN
+        avail = pd.Series(pd.NaT, index=df.index, dtype="datetime64[ns, UTC]")
+        source = pd.Series(UNKNOWN, index=df.index)
+    # Fallback when Bloomberg gives no announcement date: a dividend or split is certainly
+    # public by its ex / effective date (00:00 UTC).
+    anchor = "ex_date" if q.dataset == "dividends" else "effective_date"
+    fallback = pd.Series(pd.to_datetime(out[anchor]), index=df.index).dt.tz_localize("UTC")
+    use_fb = avail.isna() & fallback.notna()
+    out["available_at"] = avail.where(~use_fb, fallback).to_numpy()
+    out["available_at_source"] = source.where(~use_fb, f"rule:{anchor}").to_numpy()
     return out
 
 
