@@ -18,8 +18,8 @@ securities:
   - {id: "EURUSD Curncy", role: fx}
   # EUR cash (decision D5-02): unadjusted EONIA to 2019-09-30, EUR STR from 2019-10-01, ACT/360.
   # Tickers confirmed on the terminal by PK (2026-12-16); the name check guards against a wrong one.
-  - {id: "EONIA Index", role: rate, purpose: cash_base, expected_name_contains: "EONIA",
-     label: "EONIA, unadjusted"}
+  - {id: "EONIA Index", role: rate, purpose: cash_base, expected_name_contains: "Effective Overnight Index",
+     label: "EONIA, unadjusted"}  # Bloomberg name: 'Effective Overnight Index Avg' 
   - {id: "ESTRON Index", role: rate, purpose: cash_base, label: "Euro short-term rate (EUR STR)"}
   # No pre-EUR STR series and no EONIA fallback after the switch (PK, D5-02).
   # Inflation (decision D5-01)

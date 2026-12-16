@@ -379,6 +379,8 @@ def _schema(q: QueryRecord, why: str, df: pd.DataFrame) -> Issue:
 def _to_text(v: Any) -> str | None:
     if v is None or (isinstance(v, float) and np.isnan(v)):
         return None
+    if isinstance(v, str) and not v.strip():
+        return None  # BQL sends '' where a series has no currency (EONIA, HICP)
     if isinstance(v, pd.Timestamp):
         return str(v.date().isoformat() if v == v.normalize() else v.isoformat())
     return str(v)

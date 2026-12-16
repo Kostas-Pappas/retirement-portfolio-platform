@@ -428,3 +428,16 @@ def test_backfilled_old_dates_are_known_only_from_the_later_bundle(
     march = pd.to_datetime(later["value_date"]).dt.month == 3
     assert set(later.loc[march, "available_at_source"]) == {"backfill:bundle_created_at"}
     assert "backfill:bundle_created_at" not in set(later.loc[~march, "available_at_source"])
+
+
+def test_blank_bql_currency_is_missing_not_a_mismatch(ws: Workspace, tmp_path: Path) -> None:
+    # Real bundle 2026-12-16: px_last for EONIA Index carries CURRENCY '' while crncy() says EUR.
+    def blank(d: pd.DataFrame) -> pd.DataFrame:
+        d = d.copy()
+        d.loc[d.index == "ESTRON Index", "CURRENCY"] = ""
+        return d
+
+    res = ingest_bundle(ws, _bundle(tmp_path, _tweak("px_last", blank)))
+    assert res.accepted and "currency_mismatch" not in _rules(_report(res.run_dir))
+    px = load_table(ws, "prices")
+    assert px.loc[px["id"] == "ESTRON Index", "currency"].isna().all()
