@@ -17,13 +17,23 @@ permissions:
 
 jobs:
   test:
-    name: ${{ matrix.os }} / py${{ matrix.python }}
+    name: ${{ matrix.os }} / py${{ matrix.python }} / numpy ${{ matrix.numpy }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]   # "runs on any PC"
-        python: ["3.12", "3.13"]
+        python: ["3.11", "3.12", "3.13"]
+        numpy: ["locked"]
+        include:
+          # Bloomberg BQuant runs Python 3.11 with numpy 1.26 and numpy must not be
+          # upgraded there (bql depends on it): test that floor explicitly.
+          - os: ubuntu-latest
+            python: "3.11"
+            numpy: "1.26.4"
+          - os: windows-latest
+            python: "3.11"
+            numpy: "1.26.4"
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -31,9 +41,14 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Install locked dependencies
         run: uv sync --locked
+      - name: Pin numpy to the BQuant floor
+        if: matrix.numpy != 'locked'
+        run: uv pip install "numpy==${{ matrix.numpy }}"
+      - name: Show versions
+        run: uv run --no-sync python -c "import sys, numpy; print(sys.version); print('numpy', numpy.__version__)"
       - name: Lint
-        run: uv run ruff check . && uv run ruff format --check .
+        run: uv run --no-sync ruff check . && uv run --no-sync ruff format --check .
       - name: Type-check
-        run: uv run mypy
+        run: uv run --no-sync mypy
       - name: Tests
-        run: uv run pytest
+        run: uv run --no-sync pytest
