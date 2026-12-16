@@ -1,8 +1,16 @@
 name: CI
 
 on:
-  push:            # every branch, so fixes are tested on Windows before they reach main
+  # main on push; every other branch is tested through its pull request (PR runs include
+  # Windows), so one commit no longer triggers two identical matrix runs (review m6).
+  push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:   # manual run for a branch that has no PR yet
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

@@ -6,6 +6,9 @@
 * :func:`rng` gives a PCG64 generator whose stream depends only on a root seed and a tuple of
   stable keys (e.g. ``("E8", batch, path, policy)``), so streams can be assigned explicitly
   and recorded.
+* :func:`correlated_normal` draws correlated normals as ``standard_normal @ cholesky(cov).T``.
+  ``Generator.multivariate_normal`` is not used: its fixed-seed draws differ between numpy
+  1.26 (BQuant) and 2.x, which would break cross-environment replay.
 """
 
 from __future__ import annotations
@@ -75,3 +78,28 @@ def rng(root_seed: int, *keys: object) -> np.random.Generator:
     spawn_key = tuple(_key_to_int(k) for k in keys)
     ss = np.random.SeedSequence(entropy=root_seed, spawn_key=spawn_key)
     return np.random.Generator(np.random.PCG64(ss))
+
+
+def correlated_normal(
+    gen: np.random.Generator,
+    mean: np.ndarray,
+    cov: np.ndarray,
+    size: int,
+) -> np.ndarray:
+    """``size`` draws from N(mean, cov), shape ``(size, n)``, stable across numpy 1.26 and 2.x.
+
+    Uses the lower Cholesky factor ``L`` (``cov = L @ L.T``) and ``Z @ L.T`` with ``Z`` standard
+    normal. ``cov`` must be symmetric positive definite; a semi-definite matrix raises
+    ``numpy.linalg.LinAlgError`` rather than being silently repaired.
+    """
+    mean_arr = np.asarray(mean, dtype=np.float64)
+    cov_arr = np.asarray(cov, dtype=np.float64)
+    n = mean_arr.shape[0]
+    if mean_arr.ndim != 1 or cov_arr.shape != (n, n):
+        raise ValueError(f"mean must be (n,) and cov (n, n); got {mean_arr.shape}, {cov_arr.shape}")
+    if not np.allclose(cov_arr, cov_arr.T, rtol=0.0, atol=1e-12):
+        raise ValueError("cov must be symmetric")
+    chol = np.linalg.cholesky(cov_arr)
+    z = gen.standard_normal((size, n))
+    out: np.ndarray = mean_arr + z @ chol.T
+    return out
