@@ -41,8 +41,7 @@ def report_markdown(rep: dict[str, Any]) -> str:
         for q in rep["queries"]:
             rows = "" if q.get("rows") is None else q["rows"]
             lines.append(
-                f"| {q['query_id']} | {q['status']} | {rows} | "
-                f"{'yes' if q['required'] else 'no'} |"
+                f"| {q['query_id']} | {q['status']} | {rows} | {'yes' if q['required'] else 'no'} |"
             )
         lines.append("")
     for sev in Severity:
