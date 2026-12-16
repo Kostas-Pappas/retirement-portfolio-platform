@@ -23,7 +23,7 @@ The bundle stores the raw BQL responses. All interpretation happens at ingest, i
 ## Design
 - **One data item per query**, as a BQL string (`get(<item>(...)) for([...])`). The exact text is in the manifest. A failing optional query is recorded and the download continues; a failing **required** query (`crncy`, `id_isin`, `px_last`) makes ingestion reject the bundle.
 - **Ingest = one published run.** Accepted: run kind `ingest` with `data/{reference,prices,dividends,splits,macro_release}.parquet`, the report and the bundle manifest; the raw bundle is kept in `bundles/<bundle_id>/`. Rejected: run kind `ingest-rejected` with the report only. Both are atomic, hashed and included in snapshots.
-- **Vintages.** Re-ingesting the same bundle is refused. A later bundle that changes a price is stored alongside, reported as a `revision` warning, and stamped `available_at = max(rule time, bundle created_at)` (`revision:bundle_created_at`): nothing shows the correction was public earlier. `as_of` serves the latest vintage available at the decision time, so corrections flow in without look-ahead. A first download already holds Bloomberg's current (possibly revised) values; vintages start at the first bundle, not at first publication.
+- **Vintages.** Re-ingesting the same bundle is refused. A later bundle that changes a price, a dividend (amount, pay date or currency; keyed by id, ex-date and dividend type, so a status change such as P to F is one dividend, not two) or a split ratio is stored alongside, reported as a `revision` warning, and stamped `available_at = max(rule time, bundle created_at)` (`revision:bundle_created_at`): nothing shows the correction was public earlier. `as_of` serves the latest vintage available at the decision time, so corrections flow in without look-ahead. Dates inside an earlier bundle's coverage that appear for the first time are stamped the same way (`backfill:bundle_created_at`, a `backfill` warning). A first download already holds Bloomberg's current (possibly revised) values; vintages start at the first bundle, not at first publication.
 
 ## Point-in-time rules (defaults, recorded in every ingest run; for PK's review)
 | Data | `available_at` | Source label |
@@ -35,7 +35,8 @@ The bundle stores the raw BQL responses. All interpretation happens at ingest, i
 | HICP observation not dated at month end | none (excluded from strict runs) | `unknown` (+ warning) |
 | Dividends | declared date + 1 day if Bloomberg returns one, else the ex date 00:00 UTC | `bloomberg:<column>` / `rule:ex_date` |
 | Splits | effective date 00:00 UTC | `rule:effective_date` |
-| A price changed by a later bundle | max(rule, that bundle's creation time) | `revision:bundle_created_at` |
+| A price, dividend or split changed by a later bundle | max(rule, that bundle's creation time) | `revision:bundle_created_at` |
+| An old date first seen in a later bundle | max(rule, that bundle's creation time) | `backfill:bundle_created_at` |
 | Reference data (ISIN, TER, UCITS flag, …) | the download time: current values are never back-dated | `download_time` |
 
 In PK's first bundle `eco_release_dt` returned one row per month-end observation with its actual release date (e.g. 2026-09-30 released 2026-10-16), so it now sets HICP availability. The series used, `CPTFEMU Index`, is Bloomberg's *unrevised* euro-area HICP excluding tobacco; whether to deflate by that or by all-items HICP is PK's decision.
@@ -44,7 +45,7 @@ In PK's first bundle `eco_release_dt` returned one row per month-end observation
 - **Real returns** are deflated by monthly euro-area all-items HICP: `CPALEMU Index` ("HICP Eurozone", the series behind ECB key `HICP.M.U2.N.000000.4D0.INX`), `purpose: real_return_deflator`. Only one deflator is allowed per spec.
 - **`CPTFEMU Index`** ("Euro-area HICP ex tobacco, unrevised") is kept for linker indexation only (`purpose: linker_indexation`).
 - **EUR cash**: unadjusted EONIA through 2019-09-30, €STR from 2019-10-01, compounded ACT/360 (`cash_rate` in the spec; `rpp.data.pit.cash.splice` and `compound_act360`). Each segment is cut strictly by date: Bloomberg keeps printing EONIA after the switch (e.g. -0.464 on 2019-10-01), and it is never used, even when an €STR fixing is missing. Tested with PK's Bloomberg values.
-- **No pre-€STR series** and no fallback (PK): a missing €STR day is listed by `missing_fixings`, never filled from EONIA. If an allocation later hinges on a narrow Sharpe gap, an ECB-file comparison is run once outside the library, with the file saved and the ranking effect recorded.
+- **No pre-€STR series** and no fallback (PK): a missing €STR day is listed by `missing_fixings`, never filled from EONIA. `compound_act360` refuses to accrue across a missing weekday where the series changes, or across any gap over 5 calendar days (the longest TARGET closure, Easter). If an allocation later hinges on a narrow Sharpe gap, an ECB-file comparison is run once outside the library, with the file saved and the ranking effect recorded.
 - `expected_name_contains` makes a wrong ticker a critical `name_mismatch`. `required: false` turns a security's `no_data` and `name_mismatch` into warnings.
 - **Cross-checked against the ECB Data Portal** (reviewer, 2026-12-16): `CPALEMU Index` is ECB `ICP.M.U2.N.000000.4.INX` (overall index, 2015=100) rebased: ECB/Bloomberg = 1.2875 constant within rounding for 2019-01/03/06/09, month-on-month changes agree to ≤4e-5, so it is on a ~2025=100 base. Use ratios, never levels across sources. `EONIA Index` equals ECB `EON.D.EONIA_TO.RATE` and `ESTRON Index` equals ECB `EST.B.EU000A2X2A25.WT` exactly on 2019-09-27 to 2019-10-04 (used as test fixtures). The ECB key `...4D0.INX` returns 404; the working key is `...4.INX`.
 
@@ -54,10 +55,10 @@ In PK's first bundle `eco_release_dt` returned one row per month-end observation
 | `bundle_integrity` (format, checksums, unlisted files, unsafe paths) | critical |
 | `query_failed` (required query) / (optional query) | critical / warning |
 | `schema` (unexpected BQL column layout) | critical |
-| `unknown_security`, `duplicate_key`, `bad_value` (non-finite value; non-positive price, except for rates, which can be negative) | critical |
+| `unknown_security`, `duplicate_key` (also two dividends on one id, ex-date and type, or two splits on one date), `bad_value` (non-finite value; non-positive price, except for rates, which can be negative) | critical |
 | `partial_error` (BQL's "Partial Errors" column names an id) on a required / optional query | critical / warning |
 | `isin_mismatch`, `currency_mismatch` (vs the spec and vs price currency), `no_data` | critical |
-| `macro_date_convention` (HICP not dated at month end), `missing_observations` (gap > 5 business days), `stale_price` (5+ identical closes), `jump_without_corporate_action` (> 8 robust σ, no dividend/split within 2 days, and no other ETF or index moving the same way by at least half as much within a day), `bid_above_ask`, `tr_vs_price_unexplained` (TR and price return differ > 20bp with no dividend), `revision` | warning |
+| `macro_date_convention` (HICP not dated at month end), `missing_observations` (gap > 5 business days), `stale_price` (5+ identical closes), `jump_without_corporate_action` (> 8 robust σ, no dividend/split within 2 days, and no other ETF or index moving the same way by at least half as much within a day), `bid_above_ask`, `tr_vs_price_unexplained` (TR and price return differ > 20bp with no dividend), `revision`, `backfill` | warning |
 | `availability_unknown` | info |
 
 Rates and macro series are excluded from the gap, stale and jump checks. **Not in 5.2** (their data comes later): exchange holiday calendars, proxy splice continuity, holdings-weight sums (step 5.4).

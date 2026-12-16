@@ -28,8 +28,8 @@ INGEST_KIND = "ingest"
 TABLE_KEYS: dict[str, list[str]] = {
     "prices": ["id", "field", "value_date"],
     "reference": ["id", "field"],
-    "dividends": ["id", "ex_date", "raw"],
-    "splits": ["id", "effective_date", "raw"],
+    "dividends": ["id", "ex_date", "dividend_type"],
+    "splits": ["id", "effective_date"],
     "macro_release": ["id", "value_date"],
 }
 
