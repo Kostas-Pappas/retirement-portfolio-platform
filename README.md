@@ -6,6 +6,7 @@ A private research platform for building, backtesting, optimising and stress-tes
 The controlling specification is the frozen baseline `2026-12-09-v1.0.1`, kept in the project files rather than in this repository.
 
 ## Setup (any PC: no database service, no Docker)
+Supported: Python 3.11.4 or newer (3.11, 3.12, 3.13) and numpy 1.26 or newer. The 3.11 / numpy 1.26 floor matches Bloomberg BQuant, where numpy must not be upgraded, and CI tests it on Linux and Windows.
 ```bash
 uv sync                    # install the locked dependencies
 uv run rpp init ./workspace
