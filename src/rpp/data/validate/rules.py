@@ -50,7 +50,7 @@ def run_rules(bundle: Bundle, canon: Canonical, th: Thresholds) -> list[Issue]:
     out += _bad_values(px, [i for i, s in spec.items() if s.get("role") in SIGNED_ROLES])
     out += _identity(spec, canon.reference, px)
     out += _missing_series(spec, px)
-    out += _late_start(spec, px, bundle.manifest["spec"]["start"], th)
+    out += _late_start(spec, px, _planned_starts(bundle), th)
     last = px[px["field"] == "px_last"]
     events = _event_dates(canon)
     market = {
@@ -152,6 +152,18 @@ def _identity(spec: dict[str, Any], ref: pd.DataFrame, px: pd.DataFrame) -> list
     out: list[Issue] = []
     refmap = {(r.id, r.field): r.value for r in ref.itertuples()}
     for sid, s in spec.items():
+        exp_name = s.get("expected_name_contains")
+        got_name = refmap.get((sid, "name"))
+        if exp_name and (got_name is None or str(exp_name).lower() not in str(got_name).lower()):
+            out.append(
+                Issue(
+                    "name_mismatch",
+                    _severity(s),
+                    f"expected the Bloomberg name to contain {exp_name!r}, got {got_name!r}: "
+                    "the ticker may point at a different series",
+                    id=sid,
+                )
+            )
         exp_isin = s.get("expected_isin")
         got_isin = refmap.get((sid, "id_isin"))
         if exp_isin and got_isin != exp_isin:
@@ -192,28 +204,48 @@ def _identity(spec: dict[str, Any], ref: pd.DataFrame, px: pd.DataFrame) -> list
     return out
 
 
+def _severity(s: dict[str, Any]) -> Severity:
+    """Securities marked ``required: false`` (e.g. a sensitivity series) only warn."""
+    return Severity.WARNING if s.get("required") is False else Severity.CRITICAL
+
+
 def _missing_series(spec: dict[str, Any], px: pd.DataFrame) -> list[Issue]:
     have = set(px.loc[px["field"] == "px_last", "id"])
     return [
-        Issue("no_data", Severity.CRITICAL, "no px_last observations", id=sid)
-        for sid in spec
+        Issue("no_data", _severity(s), "no px_last observations", id=sid)
+        for sid, s in spec.items()
         if sid not in have
     ]
 
 
-def _late_start(spec: dict[str, Any], px: pd.DataFrame, start: str, th: Thresholds) -> list[Issue]:
-    """A series that begins well after the spec start leaves the early window uncovered."""
+def _planned_starts(bundle: Bundle) -> dict[str, str]:
+    """Spec start per id, or a cash-splice segment's own start where one is configured."""
+    sp = bundle.manifest["spec"]
+    starts = {s["id"]: sp["start"] for s in sp["securities"]}
+    cash = sp.get("cash_rate") or {}
+    for seg in [*cash.get("base", []), *cash.get("sensitivity", [])]:
+        if seg.get("from"):
+            starts[seg["id"]] = max(seg["from"], sp["start"])
+    return starts
+
+
+def _late_start(
+    spec: dict[str, Any], px: pd.DataFrame, starts: dict[str, str], th: Thresholds
+) -> list[Issue]:
+    """A series that begins well after its planned start leaves that window uncovered."""
     out: list[Issue] = []
     first = px[px["field"] == "px_last"].groupby("id")["value_date"].min()
-    limit = pd.Timestamp(start) + pd.Timedelta(days=th.late_start_days)
     for sid, d in first.items():
         role = spec.get(str(sid), {}).get("role")
-        if pd.Timestamp(d) > limit:
+        start = starts.get(str(sid))
+        if start is None:
+            continue
+        if pd.Timestamp(d) > pd.Timestamp(start) + pd.Timedelta(days=th.late_start_days):
             out.append(
                 Issue(
                     "series_starts_late",
                     Severity.WARNING,
-                    f"{role} series starts {pd.Timestamp(d).date()}, after the spec start "
+                    f"{role} series starts {pd.Timestamp(d).date()}, after its planned start "
                     f"{start}: the earlier window has no data (needs a proxy or a later start)",
                     id=str(sid),
                     value_date=str(pd.Timestamp(d).date()),

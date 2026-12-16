@@ -14,9 +14,24 @@ securities:
   - {id: "IWDA LN Equity", role: etf_listing, expected_isin: IE00B4L5Y983, expected_currency: USD}
   # Index layer for the same block: MSCI World net total return, USD
   - {id: "NDDUWI Index", role: index, expected_currency: USD}
-  # FX, risk-free and inflation
+  # FX
   - {id: "EURUSD Curncy", role: fx}
-  - {id: "ESTRON Index", role: rate}       # euro short-term rate
-  # Euro-area HICP. Bloomberg names this "EU HICP Unrevised Ez Ex Tob": excluding tobacco,
-  # unrevised. Which HICP to deflate by (all items vs ex-tobacco) is PK's methodology call.
-  - {id: "CPTFEMU Index", role: macro}
+  # EUR cash (decision D5-02): unadjusted EONIA to 2019-09-30, EUR STR from 2019-10-01, ACT/360.
+  # Tickers confirmed on the terminal by PK (2026-12-16); the name check guards against a wrong one.
+  - {id: "EONIA Index", role: rate, purpose: cash_base, expected_name_contains: "EONIA",
+     label: "EONIA, unadjusted"}
+  - {id: "ESTRON Index", role: rate, purpose: cash_base, label: "Euro short-term rate (EUR STR)"}
+  # Pre-EUR STR (sensitivity 2017-03-15 to 2019-09-30): no Bloomberg ticker found yet, so it is
+  # not downloaded. Add it here (purpose: cash_sensitivity, required: false) once one is found.
+  # Inflation (decision D5-01)
+  - {id: "CPALEMU Index", role: macro, purpose: real_return_deflator, expected_name_contains: "HICP",
+     label: "Euro-area HICP all items (ECB HICP.M.U2.N.000000.4D0.INX)"}
+  - {id: "CPTFEMU Index", role: macro, purpose: linker_indexation,
+     label: "Euro-area HICP ex tobacco, unrevised"}
+
+cash_rate:
+  day_count: ACT/360
+  base:
+    - {id: "EONIA Index", to: 2019-09-30}
+    - {id: "ESTRON Index", from: 2019-10-01}
+  sensitivity: []

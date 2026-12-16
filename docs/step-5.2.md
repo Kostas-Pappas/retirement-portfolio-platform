@@ -40,6 +40,14 @@ The bundle stores the raw BQL responses. All interpretation happens at ingest, i
 
 In PK's first bundle `eco_release_dt` returned one row per month-end observation with its actual release date (e.g. 2026-09-30 released 2026-10-16), so it now sets HICP availability. The series used, `CPTFEMU Index`, is Bloomberg's *unrevised* euro-area HICP excluding tobacco; whether to deflate by that or by all-items HICP is PK's decision.
 
+## Series purposes and the EUR cash rate (PK decisions, 2026-12-16)
+- **Real returns** are deflated by monthly euro-area all-items HICP: `CPALEMU Index` ("HICP Eurozone", the series behind ECB key `HICP.M.U2.N.000000.4D0.INX`), `purpose: real_return_deflator`. Only one deflator is allowed per spec.
+- **`CPTFEMU Index`** ("Euro-area HICP ex tobacco, unrevised") is kept for linker indexation only (`purpose: linker_indexation`).
+- **EUR cash**: unadjusted EONIA through 2019-09-30, €STR from 2019-10-01, compounded ACT/360 (`cash_rate` in the spec; `rpp.data.pit.cash.splice` and `compound_act360`). Each segment is cut strictly by date: Bloomberg keeps printing EONIA after the switch (e.g. -0.464 on 2019-10-01), and it is never used, even when an €STR fixing is missing. Tested with PK's Bloomberg values.
+- **Pre-€STR** (sensitivity only, 2017-03-15 to 2019-09-30): no Bloomberg ticker found yet, so not downloaded.
+- `expected_name_contains` makes a wrong ticker a critical `name_mismatch`. `required: false` turns a security's `no_data` and `name_mismatch` into warnings.
+- Still open: checking CPALEMU, EONIA and €STR values against ECB-published values (base year for HICP).
+
 ## Data quality rules
 | Rule | Severity |
 |---|---|

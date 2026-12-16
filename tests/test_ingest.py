@@ -360,3 +360,20 @@ def test_partial_error_on_a_macro_series_is_only_a_warning(ws: Workspace, tmp_pa
     assert res.accepted
     issues = [i for i in _report(res.run_dir)["issues"] if i["rule"] == "partial_error"]
     assert [(i["id"], i["severity"]) for i in issues] == [("CPTFEMU Index", "warning")]
+
+
+def test_name_check_and_optional_security(ws: Workspace, tmp_path: Path) -> None:
+    from rpp.data.bquant.downloader import DownloadSpec
+
+    spec = SPEC_YAML.replace(
+        '  - {id: "ESTRON Index", role: rate}',
+        '  - {id: "ESTRON Index", role: rate, expected_name_contains: "EONIA"}\n'
+        '  - {id: "NOPE Index", role: rate, required: false}',
+    )
+    z = run_download(
+        FakeBql(), DownloadSpec.from_yaml_text(spec), tmp_path / "dl", log=lambda _m: None
+    )
+    res = ingest_bundle(ws, z)
+    issues = {(i["rule"], i["id"]): i["severity"] for i in _report(res.run_dir)["issues"]}
+    assert issues[("name_mismatch", "ESTRON Index")] == "critical"
+    assert issues[("no_data", "NOPE Index")] == "warning"

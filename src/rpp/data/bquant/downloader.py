@@ -18,6 +18,7 @@ It never installs or upgrades anything (numpy must not change in BQuant).
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import os
 import platform
@@ -35,6 +36,8 @@ from rpp.data.bundle import FORMAT, FORMAT_VERSION, MANIFEST_NAME, RAW_DIR, sha2
 
 DOWNLOADER_VERSION = "1.0.0"
 ROLES = ("etf_listing", "index", "fx", "rate", "macro")
+# What a series is for. Only one purpose may deflate real returns (decision D5-01).
+PURPOSES = ("real_return_deflator", "linker_indexation", "cash_base", "cash_sensitivity")
 
 
 class _Item(Protocol):
@@ -143,6 +146,7 @@ class DownloadSpec:
     price_ca_adj: str
     securities: tuple[dict[str, Any], ...]
     text: str  # the spec file exactly as read, hashed into the manifest
+    cash_rate: dict[str, Any] | None = None
 
     @classmethod
     def from_yaml_text(cls, text: str, today: date | None = None) -> DownloadSpec:
@@ -162,7 +166,12 @@ class DownloadSpec:
                 raise ValueError(f"duplicate security id {s['id']!r}")
             if "'" in s["id"]:
                 raise ValueError(f"quote character in id {s['id']!r}")
+            if s.get("purpose") is not None and s["purpose"] not in PURPOSES:
+                raise ValueError(f"security {s['id']!r}: purpose must be one of {PURPOSES}")
             seen.add(s["id"])
+        deflators = [s["id"] for s in secs if s.get("purpose") == "real_return_deflator"]
+        if len(deflators) > 1:
+            raise ValueError(f"only one real_return_deflator allowed, got {deflators}")
         if not secs:
             raise ValueError("spec lists no securities")
         start = _as_date(d["start"])
@@ -172,6 +181,9 @@ class DownloadSpec:
         ca_adj = str(d.get("price_ca_adj", "RAW"))
         if not ca_adj.isalnum():
             raise ValueError(f"price_ca_adj must be a plain word, got {ca_adj!r}")
+        cash = d.get("cash_rate")
+        if cash is not None:
+            cash = _check_cash(cash, {s["id"]: s for s in secs})
         return cls(
             name=str(d["name"]),
             start=start,
@@ -179,6 +191,7 @@ class DownloadSpec:
             price_ca_adj=ca_adj,
             securities=tuple(dict(s) for s in secs),
             text=text,
+            cash_rate=cash,
         )
 
     def ids_for(self, roles: Sequence[str]) -> list[str]:
@@ -191,7 +204,40 @@ class DownloadSpec:
             "end": self.end.isoformat(),
             "price_ca_adj": self.price_ca_adj,
             "securities": list(self.securities),
+            "cash_rate": self.cash_rate,
         }
+
+
+def _check_cash(cash: dict[str, Any], secs: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Validate the cash-rate splice and return it with ISO date strings (JSON-safe)."""
+    if cash.get("day_count") != "ACT/360":
+        raise ValueError("cash_rate.day_count must be ACT/360 (decision D5-02)")
+    out: dict[str, Any] = {"day_count": "ACT/360"}
+    for part in ("base", "sensitivity"):
+        segs = []
+        for seg in cash.get(part) or []:
+            sid = seg.get("id")
+            if sid not in secs or secs[sid]["role"] != "rate":
+                raise ValueError(
+                    f"cash_rate.{part}: {sid!r} must be a listed security with role rate"
+                )
+            lo = _as_date(seg["from"]).isoformat() if seg.get("from") else None
+            hi = _as_date(seg["to"]).isoformat() if seg.get("to") else None
+            if lo and hi and hi < lo:
+                raise ValueError(f"cash_rate.{part}: {sid} ends before it starts")
+            segs.append({"id": sid, "from": lo, "to": hi})
+        out[part] = segs
+    base = out["base"]
+    if not base:
+        raise ValueError("cash_rate.base needs at least one segment")
+    for a, b in itertools.pairwise(base):
+        if (
+            not a["to"]
+            or not b["from"]
+            or date.fromisoformat(b["from"]) != (date.fromisoformat(a["to"]) + timedelta(days=1))
+        ):
+            raise ValueError("cash_rate.base segments must be contiguous with explicit dates")
+    return out
 
 
 def _as_date(v: Any) -> date:

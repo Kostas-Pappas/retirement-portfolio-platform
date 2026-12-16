@@ -95,7 +95,7 @@ class FakeBql:
     def _frame(self, item: str, args: str, ids: list[str]) -> pd.DataFrame:
         static: dict[str, Callable[[str], Any]] = {
             "name": lambda i: f"Name of {i}",
-            "crncy": lambda i: CCY[i],
+            "crncy": lambda i: CCY.get(i),
             "security_typ": lambda i: "ETP" if "Equity" in i else "Index",
             "id_isin": lambda i: self.isin,
             "exch_code": lambda i: i.split()[1],
@@ -118,6 +118,8 @@ class FakeBql:
         lo, hi = re.search(r"range\(([\d-]+),([\d-]+)\)", args).groups()  # type: ignore[union-attr]
         rows = []
         for k, i in enumerate(ids):
+            if i not in CCY:  # unknown ticker: Bloomberg returns nothing for it
+                continue
             monthly = i == "CPTFEMU Index" or item == "fund_total_assets"
             dates = pd.date_range(lo, hi, freq="ME" if monthly else "B")
             rows.append(self._series(item, i, k, dates))

@@ -1,0 +1,137 @@
+from __future__ import annotations
+
+import textwrap
+from datetime import date
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from rpp.data.bquant.downloader import DownloadSpec
+from rpp.data.pit.cash import compound_act360, splice
+
+CASH = {
+    "day_count": "ACT/360",
+    "base": [
+        {"id": "EONIA Index", "from": None, "to": "2019-09-30"},
+        {"id": "ESTRON Index", "from": "2019-10-01", "to": None},
+    ],
+    "sensitivity": [{"id": "ESTRPRE Index", "from": "2017-03-15", "to": "2019-09-30"}],
+}
+
+
+def _px(sid: str, lo: str, hi: str, rate: float) -> pd.DataFrame:
+    d = pd.date_range(lo, hi, freq="B")
+    return pd.DataFrame({"id": sid, "field": "px_last", "value_date": d, "value": rate})
+
+
+PRICES = pd.concat(
+    [
+        _px("EONIA Index", "2019-09-02", "2019-10-31", -0.40),  # continues after 2019-09-30
+        _px("ESTRON Index", "2019-10-01", "2019-10-31", -0.55),
+        _px("ESTRPRE Index", "2017-03-15", "2019-10-31", -0.45),
+    ]
+)
+
+
+def test_base_splice_cuts_each_series_at_its_dates() -> None:
+    s = splice(PRICES, CASH)
+    eonia = s[s["source_id"] == "EONIA Index"]["value_date"]
+    estr = s[s["source_id"] == "ESTRON Index"]["value_date"]
+    assert eonia.max() == pd.Timestamp("2019-09-30")  # EONIA after the switch never leaks in
+    assert estr.min() == pd.Timestamp("2019-10-01")
+    assert not s["value_date"].duplicated().any()
+    assert "ESTRPRE Index" not in set(s["source_id"])  # sensitivity never in the base case
+
+
+def test_sensitivity_window_only() -> None:
+    s = splice(PRICES, CASH, "sensitivity")
+    assert set(s["source_id"]) == {"ESTRPRE Index"}
+    assert s["value_date"].min() == pd.Timestamp("2017-03-15")
+    assert s["value_date"].max() == pd.Timestamp("2019-09-30")
+
+
+def test_act360_compounding_uses_calendar_days() -> None:
+    f = pd.DataFrame(
+        {
+            "value_date": pd.to_datetime(["2024-01-05", "2024-01-08", "2024-01-09"]),  # Fri, Mon
+            "rate": [3.6, 3.6, 3.6],
+        }
+    )
+    idx = compound_act360(f)
+    # Friday's fixing accrues 3 calendar days (over the weekend), Monday's 1 day.
+    assert idx.iloc[1] == pytest.approx(1 + 0.036 * 3 / 360)
+    assert idx.iloc[2] == pytest.approx((1 + 0.036 * 3 / 360) * (1 + 0.036 / 360))
+
+
+def test_overlapping_segments_are_rejected() -> None:
+    bad = {**CASH, "base": [{"id": "EONIA Index", "to": None}, {"id": "ESTRON Index"}]}
+    with pytest.raises(ValueError, match="overlap"):
+        splice(PRICES, bad)
+
+
+SPEC = """\
+name: x
+start: 2015-01-01
+securities:
+  - {id: "EONIA Index", role: rate, purpose: cash_base}
+  - {id: "ESTRON Index", role: rate, purpose: cash_base}
+cash_rate:
+  day_count: ACT/360
+  base:
+    - {id: "EONIA Index", to: 2019-09-30}
+    - {id: "ESTRON Index", from: %s}
+"""
+
+
+def test_spec_cash_validation() -> None:
+    s = DownloadSpec.from_yaml_text(SPEC % "2019-10-01", today=date(2026, 1, 2))
+    assert s.cash_rate is not None
+    assert s.cash_rate["base"][1] == {"id": "ESTRON Index", "from": "2019-10-01", "to": None}
+    with pytest.raises(ValueError, match="contiguous"):
+        DownloadSpec.from_yaml_text(SPEC % "2019-10-02")
+    with pytest.raises(ValueError, match="ACT/360"):
+        DownloadSpec.from_yaml_text((SPEC % "2019-10-01").replace("ACT/360", "ACT/365"))
+    with pytest.raises(ValueError, match="real_return_deflator"):
+        DownloadSpec.from_yaml_text(
+            textwrap.dedent("""\
+            name: x
+            start: 2015-01-01
+            securities:
+              - {id: A, role: macro, purpose: real_return_deflator}
+              - {id: B, role: macro, purpose: real_return_deflator}
+            """)
+        )
+
+
+def test_repo_config_parses() -> None:
+    cfg = Path(__file__).parents[1] / "config/bquant/test-universe.yaml"
+    s = DownloadSpec.from_yaml_text(cfg.read_text(encoding="utf-8"))
+    purposes = {x["id"]: x.get("purpose") for x in s.securities}
+    assert purposes["CPTFEMU Index"] == "linker_indexation"
+    assert purposes["CPALEMU Index"] == "real_return_deflator"
+    assert s.cash_rate and [x["id"] for x in s.cash_rate["base"]] == ["EONIA Index", "ESTRON Index"]
+
+
+def test_cutover_with_pks_bloomberg_fixtures() -> None:
+    """Values PK retrieved in BQuant (2026-12-16, % p.a.). Bloomberg keeps printing EONIA after
+    the switch (e.g. 2019-10-01 -0.464, 2019-10-02 -0.466): the date alone must exclude it."""
+    rows = [
+        ("EONIA Index", "2019-09-30", -0.451),
+        ("EONIA Index", "2019-10-01", -0.464),
+        ("EONIA Index", "2019-10-02", -0.466),
+        ("ESTRON Index", "2019-10-01", -0.549),
+        # EUR STR for 2019-10-02 deliberately missing: EONIA must still not fill the gap.
+    ]
+    px = pd.DataFrame(
+        [
+            {"id": i, "field": "px_last", "value_date": pd.Timestamp(d), "value": v}
+            for i, d, v in rows
+        ]
+    )
+    s = splice(px, CASH)
+    got = {(r.source_id, r.value_date.date().isoformat()): r.rate for r in s.itertuples()}
+    assert got == {
+        ("EONIA Index", "2019-09-30"): -0.451,
+        ("ESTRON Index", "2019-10-01"): -0.549,
+    }
