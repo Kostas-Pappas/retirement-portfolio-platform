@@ -7,6 +7,9 @@ payment with source withholding per lot, splits, FIFO lot relief and end-of-day 
 Conventions (see docs/step-5.3.md):
 
 * Prices are **unadjusted** closes (``px_last``); corporate actions are explicit events.
+* The ledger runs on every day any held listing trades. A listing whose market is shut that day
+  (a US holiday on a Xetra day) is valued at its last close (at most ``MAX_STALE_DAYS`` old) and
+  cannot be traded.
 * EURUSD is quoted as USD per EUR. A USD amount in EUR is ``usd / eurusd``.
 * Day ``d`` is processed with what is known at ``d + 1 day 00:00 UTC`` (the close of ``d`` is
   available then under the ingest rules). A record that becomes known later (a late dividend or
@@ -37,6 +40,7 @@ from rpp.data.pit.access import as_of
 EURUSD_ID = "EURUSD Curncy"
 CURRENCIES = ("EUR", "USD")
 UNIT_EPS = 1e-9
+MAX_STALE_DAYS = 6  # valuation may carry a close over a market holiday, never longer
 
 
 @dataclass(frozen=True)
@@ -107,7 +111,10 @@ class MarketData:
     ) -> None:
         px = prices[prices["field"] == "px_last"].copy()
         px["value_date"] = pd.to_datetime(px["value_date"]).dt.date
+        px["_avail"] = pd.to_datetime(px["available_at"], utc=True)
+        px = px.sort_values(["value_date", "ingested_at"], kind="stable")
         self._px = px
+        self._by_id = {str(k): g.reset_index(drop=True) for k, g in px.groupby("id")}
         self._div = dividends if dividends is not None else pd.DataFrame()
         self._spl = splits if splits is not None else pd.DataFrame()
 
@@ -116,12 +123,23 @@ class MarketData:
         d = self._px[self._px["id"].isin(list(ids))]["value_date"]
         return sorted({x for x in d if start <= x <= end})
 
-    def close(self, sid: str, d: date, known_at: datetime) -> float:
-        rows = self._px[(self._px["id"] == sid) & (self._px["value_date"] == d)]
-        rows = as_of(rows, "prices", known_at)
-        if rows.empty:
-            raise LookupError(f"no close for {sid} on {d} known at {known_at.isoformat()}")
-        return float(rows["value"].iloc[-1])
+    def last_close(self, sid: str, d: date, known_at: datetime) -> tuple[date, float]:
+        """The latest close on or before ``d`` known at ``known_at`` (latest vintage)."""
+        g = self._by_id.get(sid)
+        if g is not None:
+            ok = (g["value_date"] <= d) & (g["_avail"] <= pd.Timestamp(known_at))
+            if ok.any():
+                last = g[ok].iloc[-1]  # sorted by value_date, then ingested_at
+                return last["value_date"], float(last["value"])
+        raise LookupError(f"no close for {sid} on or before {d} known at {known_at.isoformat()}")
+
+    def close(self, sid: str, d: date, known_at: datetime, *, max_stale_days: int = 0) -> float:
+        """Close of ``d``; with ``max_stale_days`` > 0 the last close up to that many calendar
+        days earlier (the market was shut, e.g. a US holiday on a Xetra day)."""
+        when, value = self.last_close(sid, d, known_at)
+        if (d - when).days > max_stale_days:
+            raise LookupError(f"no close for {sid} on {d} (last {when}) known at {known_at}")
+        return value
 
     def dividends(self, known_at: datetime) -> pd.DataFrame:
         return as_of(self._div, "dividends", known_at) if not self._div.empty else self._div
@@ -168,8 +186,8 @@ class Ledger:
         self._lot_seq: dict[str, int] = {}
 
     # ---- helpers -------------------------------------------------------------------------
-    def _fx(self, d: date, k: datetime) -> float:
-        return self.market.close(EURUSD_ID, d, k)
+    def _fx(self, d: date, k: datetime, *, exact: bool = False) -> float:
+        return self.market.close(EURUSD_ID, d, k, max_stale_days=0 if exact else MAX_STALE_DAYS)
 
     def _to_eur(self, amount: float, ccy: str, d: date, k: datetime) -> float:
         return amount if ccy == "EUR" else amount / self._fx(d, k)
@@ -247,7 +265,7 @@ class Ledger:
         self._log(o.date, "contribution", amount=o.amount, currency=o.currency)
 
     def _fx_order(self, o: FxOrder, k: datetime) -> None:
-        rate = self._fx(o.date, k)
+        rate = self._fx(o.date, k, exact=True)
         usd = o.eur_amount * rate
         fee = self.costs.fx.cost_eur(usd, rate)
         self.cash["EUR"] -= o.eur_amount + fee
@@ -256,6 +274,10 @@ class Ledger:
 
     def _trade(self, o: Trade, k: datetime) -> None:
         inst = self._inst[o.instrument]
+        try:
+            self.market.close(inst.id, o.date, k)  # the listing must trade that day
+        except LookupError:
+            raise ValueError(f"{o.date}: {inst.id} has no close that day; cannot trade") from None
         sell = o.units < 0
         fee = self.costs.for_market(inst.market).cost(o.units, o.price, sell=sell)
         value = abs(o.units) * o.price
@@ -311,9 +333,8 @@ class Ledger:
             units = self._units(inst.id)
             row[f"units_{inst.id}"] = units
             if units > UNIT_EPS:
-                pos += (
-                    units * self.market.close(inst.id, d, k) / (fx if inst.currency == "USD" else 1)
-                )
+                close = self.market.close(inst.id, d, k, max_stale_days=MAX_STALE_DAYS)
+                pos += units * close / (fx if inst.currency == "USD" else 1)
         rec = sum(
             (r.gross - r.withholding) / (fx if r.currency == "USD" else 1) for r in self.receivables
         )

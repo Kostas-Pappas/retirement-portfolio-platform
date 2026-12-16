@@ -24,10 +24,15 @@ UNIT_TOL = 1e-8
 LOTS = {
     "W1": "FXW GY Equity#1",
     "W2": "FXW GY Equity#2",
+    "W3": "FXW GY Equity#3",
     "B1": "FXB GY Equity#1",
     "S1": "FXS US Equity#1",
 }
-INSTRUMENT_LOTS = {"FXW GY Equity": ["W1", "W2"], "FXB GY Equity": ["B1"], "FXS US Equity": ["S1"]}
+INSTRUMENT_LOTS = {
+    "FXW GY Equity": ["W1", "W2", "W3"],
+    "FXB GY Equity": ["B1"],
+    "FXS US Equity": ["S1"],
+}
 
 
 @dataclass
@@ -130,8 +135,9 @@ def reconcile(fx: Fixture, portfolio: str, res: LedgerResult, sheet_path: Path) 
         add(s["date"], f"costs: {s['event']}", s["fee"], t["fees"])
     for _, s in sheet[sheet["event"].str.startswith("sell")].iterrows():
         real = res.realised[(res.realised["date"] == s["date"])]
-        got = real[real["lot_id"] == LOTS["W1"]]["gain_eur"].sum()
-        add(s["date"], f"realised gain {LOTS['W1']}", s["W1_gain_eur"], got)
+        for col in ("W1", "W2"):
+            got = real[real["lot_id"] == LOTS[col]]["gain_eur"].sum()
+            add(s["date"], f"realised gain {LOTS[col]}", s[f"{col}_gain_eur"], got)
         add(s["date"], "realised tax EUR (TAX-BASE)", 0.0, real["tax_eur"].sum())
     for _, s in sheet[sheet["event"].str.startswith("dividend payment")].iterrows():
         w = res.withholding[res.withholding["pay_date"] == s["date"]]

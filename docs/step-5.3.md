@@ -24,14 +24,14 @@ It prints a table of the six steps and writes `gate53_report.md` / `.json`. Exit
 | Event | 80/20 (P8020) | P0 |
 |---|---|---|
 | Contribution | €100,000 on 2025-01-02; €1,000 on 2025-02-14 | same |
-| Buy, EUR listing (Xetra) | 790 FXW at €100.35 (commission at the €29 maximum); 9 FXW at €101.43 (the €1.25 minimum) | same, plus 390 FXB at €50.40 |
+| Buy, EUR listing (Xetra) | 390 FXW at €100.35 and 400 at €100.68 (two lots); 9 FXW at €101.43 (the €1.25 minimum) | same, plus 390 FXB at €50.40 |
 | FX conversion | €20,000 → USD at the day's EURUSD 1.0357; commission $2 minimum, charged in EUR | none |
 | Buy, USD listing | 100 FXS at $201.71 | none |
 | Dividend entitlement | ex 2025-02-07: $0.80 × 100 units held at the prior close | none |
-| Split | 2:1 on FXS, effective 2025-02-17 (between ex and pay date) | none |
+| Split | 2:1 on FXS, effective 2025-02-18 (between ex and pay date) | none |
 | Dividend payment | 2025-02-21: $80 gross, $12 withheld (15%), recorded per lot | none |
-| Rebalance | 2025-03-31: sell 100 FXW, FIFO from lot 1, gain recorded, tax 0 (TAX-BASE) | same |
-| Valuation | daily EUR NAV at unadjusted closes and EURUSD | same |
+| Rebalance | 2025-03-31: sell 500 FXW, FIFO across lots 1 (390) and 2 (110), gain per lot, tax 0 (TAX-BASE) | same |
+| Valuation | daily EUR NAV at unadjusted closes and EURUSD; on the US holidays 2025-01-20 and 2025-02-17 (Xetra open) FXS is valued at its last close | same |
 
 The spreadsheet is written by hand as Excel formulas (`tools/build_gate53_spreadsheet.py`), not generated from the ledger, and recalculated in LibreOffice so the committed file carries values. Open it in Excel to audit any number. The check also confirms that the spreadsheet's orders equal `fixture.yaml`.
 
@@ -49,8 +49,13 @@ Verified facts are the fee figures above. The rest are modelling choices:
 4. FIFO is **provisional** (tax checklist item 16, T-NEW). Realised gains carry tax 0 under TAX-BASE; the four-scenario tax engine is step 5.5.
 5. Withholding is accrued with the entitlement, so the receivable sits in NAV net of withholding from the ex-date; the payment moves it to cash and records the withholding per lot, in USD and in EUR at the pay date's EURUSD.
 6. Day d is processed with what is known at d + 1 day 00:00 UTC (when the close of d is available under the ingest rules). A late record is booked on the first day it is known, never earlier. Within a day: splits → dividends → contributions → orders (in the order given) → valuation (architecture §4.1).
-7. Bloomberg's `stock_splits` value is read as new units per old unit (2.0 for a 2:1 split). **To confirm** on the first real split in a bundle.
-8. A `stock` role is added to the downloader (reference, prices and corporate actions) for the US stock; point-in-time stock universes remain step 5.4.
+7. **Closed markets.** The ledger runs on every day any held listing trades. A listing whose market is shut (a US holiday on a Xetra day) is valued at its last close, at most 6 calendar days old, and cannot be traded that day; an older close stops the run. EURUSD for an FX order must be that day's close.
+8. Bloomberg's `stock_splits` value is read as new units per old unit (2.0 for a 2:1 split). **To confirm** on the first real split in a bundle.
+9. A `stock` role is added to the downloader (reference, prices and corporate actions) for the US stock; point-in-time stock universes remain step 5.4.
+
+## Open points for PK (reviewer, 2026-12-16)
+- The spreadsheet was written by the same author as the ledger, so it shares its conventions (cost in lot basis, withholding accrual, FX dates). Hand-audit a few cells in Excel: for example the 2025-03-31 gains per lot and the 2025-02-21 withholding.
+- To decide before step 5.5: whether fees are rounded to the cent (IBKR bills to the cent; the ledger keeps full precision), whether dividend EUR amounts use the pay date's EURUSD (as now) or the ECB rate, and the $0.003/share US exchange fee.
 
 ## Not in 5.3
 The four tax scenarios and tax-lot methods other than FIFO (5.5), bid-ask spread costs, withdrawals, hedged share classes, proxies, rebalancing rules (the fixture's orders are fixed).

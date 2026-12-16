@@ -25,10 +25,6 @@ from openpyxl.workbook.defined_name import DefinedName
 
 ROOT = Path(__file__).resolve().parents[1] / "src/rpp/acceptance/gate53"
 OUT = ROOT / "ledger_fixture.xlsx"
-EVENT_DATES = [
-    "2025-01-02", "2025-01-03", "2025-01-06", "2025-02-07", "2025-02-14",
-    "2025-02-17", "2025-02-21", "2025-03-31", "2025-04-04",
-]  # fmt: skip
 W, B, S = "FXW GY Equity", "FXB GY Equity", "FXS US Equity"
 
 
@@ -50,7 +46,7 @@ def inputs_sheet(wb: Workbook) -> None:
         ("FX_MIN", fees["fx"]["min_usd"], "FX minimum, USD (charged in EUR)"),
         ("WHT", 0.15, "US source withholding on FXS dividends"),
         ("DIV_PER_SHARE", 0.80, "FXS gross dividend per (pre-split) share, ex 2025-02-07"),
-        ("SPLIT", 2.0, "FXS split ratio, effective 2025-02-17"),
+        ("SPLIT", 2.0, "FXS split ratio, effective 2025-02-18"),
     ]
     ws.append(["name", "value", "meaning"])
     for i, (name, value, meaning) in enumerate(rows, start=2):
@@ -60,25 +56,32 @@ def inputs_sheet(wb: Workbook) -> None:
 
 
 def prices_sheet(wb: Workbook) -> None:
-    mk = pd.read_csv(ROOT / "market.csv")
+    """Every fixture day. Column F carries FXS's last close over US holidays (blank in D)."""
+    mk = pd.read_csv(ROOT / "market.csv").pivot(index="date", columns="id", values="px_last")
     ws = wb.create_sheet("Prices")
-    ws.append(["date", W, B, S, "EURUSD Curncy"])
-    for d in EVENT_DATES:
-        day = mk[mk["date"] == d].set_index("id")["px_last"]
-        ws.append([d, float(day[W]), float(day[B]), float(day[S]), float(day["EURUSD Curncy"])])
+    ws.append(["date", W, B, f"{S} (raw)", "EURUSD Curncy", f"{S} (last close)"])
+    for n, (d, day) in enumerate(mk.iterrows(), start=2):
+        s_raw = None if pd.isna(day[S]) else float(day[S])
+        carried = f'=IF(D{n}="",F{n - 1},D{n})'
+        ws.append([d, float(day[W]), float(day[B]), s_raw, float(day["EURUSD Curncy"]), carried])
 
 
 # Columns of a portfolio sheet. Prices are looked up from the Prices sheet by date.
 COLS = [
     "date", "event", "units", "price", "eurusd", "close_W", "close_B", "close_S", "fee",
     "cash_EUR", "cash_USD", "W1_units", "W1_cost_eur", "W2_units", "W2_cost_eur",
-    "B1_units", "B1_cost_eur", "S1_units", "S1_cost_eur", "rec_gross_usd", "rec_wht_usd",
-    "W1_gain_eur", "wht_paid_usd", "wht_paid_eur", "nav_eur",
+    "W3_units", "W3_cost_eur", "B1_units", "B1_cost_eur", "S1_units", "S1_cost_eur",
+    "rec_gross_usd", "rec_wht_usd", "W1_gain_eur", "W2_gain_eur", "wht_paid_usd",
+    "wht_paid_eur", "nav_eur",
 ]  # fmt: skip
-C = {name: chr(ord("A") + i) for i, name in enumerate(COLS)}
+C = {
+    name: (chr(ord("A") + i) if i < 26 else "A" + chr(ord("A") + i - 26))
+    for i, name in enumerate(COLS)
+}
 STATE = [
-    "cash_EUR", "cash_USD", "W1_units", "W1_cost_eur", "W2_units", "W2_cost_eur", "B1_units",
-    "B1_cost_eur", "S1_units", "S1_cost_eur", "rec_gross_usd", "rec_wht_usd",
+    "cash_EUR", "cash_USD", "W1_units", "W1_cost_eur", "W2_units", "W2_cost_eur", "W3_units",
+    "W3_cost_eur", "B1_units", "B1_cost_eur", "S1_units", "S1_cost_eur", "rec_gross_usd",
+    "rec_wht_usd",
 ]  # fmt: skip
 
 
@@ -101,11 +104,12 @@ def portfolio_sheet(wb: Workbook, title: str, events: list[tuple[str, str, float
         f["eurusd"] = "=" + look.format(col="E", d=c("date"))
         f["close_W"] = "=" + look.format(col="B", d=c("date"))
         f["close_B"] = "=" + look.format(col="C", d=c("date"))
-        f["close_S"] = "=" + look.format(col="D", d=c("date"))
+        f["close_S"] = "=" + look.format(col="F", d=c("date"))  # last close (US holidays)
         f["fee"] = 0
         for s in STATE:
             f[s] = f"={prev(s)}"
         f["W1_gain_eur"] = 0
+        f["W2_gain_eur"] = 0
         f["wht_paid_usd"] = 0
         f["wht_paid_eur"] = 0
         u, pr, fx = c("units"), c("price"), c("eurusd")
@@ -113,8 +117,10 @@ def portfolio_sheet(wb: Workbook, title: str, events: list[tuple[str, str, float
         eu_fee = f"MIN(MAX(ABS({val})*EU_RATE,EU_MIN),EU_MAX)"
         if ev == "contribution EUR":
             f["cash_EUR"] = f"={prev('cash_EUR')}+{u}"
-        elif ev in ("buy W lot1", "buy W lot2", "buy B lot1"):
-            lot = {"buy W lot1": "W1", "buy W lot2": "W2", "buy B lot1": "B1"}[ev]
+        elif ev in ("buy W lot1", "buy W lot2", "buy W lot3", "buy B lot1"):
+            lot = {"buy W lot1": "W1", "buy W lot2": "W2", "buy W lot3": "W3", "buy B lot1": "B1"}[
+                ev
+            ]
             f["fee"] = f"={eu_fee}"
             f["cash_EUR"] = f"={prev('cash_EUR')}-{val}-{c('fee')}"
             f[f"{lot}_units"] = f"={u}"
@@ -143,19 +149,26 @@ def portfolio_sheet(wb: Workbook, title: str, events: list[tuple[str, str, float
             f["wht_paid_eur"] = f"={c('wht_paid_usd')}/{fx}"
             f["rec_gross_usd"] = 0
             f["rec_wht_usd"] = 0
-        elif ev == "sell W FIFO lot1":
+        elif ev == "sell W FIFO":
+            # FIFO: take from lot 1 first, the rest from lot 2; the sale's cost is shared by units
+            q = f"ABS({u})"
+            take1 = f"MIN({prev('W1_units')},{q})"
+            take2 = f"MIN({prev('W2_units')},{q}-{take1})"
             f["fee"] = f"={eu_fee}"
             f["cash_EUR"] = f"={prev('cash_EUR')}+ABS({val})-{c('fee')}"
-            f["W1_units"] = f"={prev('W1_units')}+{u}"  # units < 0; lot 1 covers the sale
-            f["W1_cost_eur"] = f"={prev('W1_cost_eur')}*{c('W1_units')}/{prev('W1_units')}"
-            f["W1_gain_eur"] = (
-                f"=(ABS({val})-{c('fee')})-({prev('W1_cost_eur')}-{c('W1_cost_eur')})"
-            )
+            for lot, take in (("W1", take1), ("W2", take2)):
+                pu, pc = prev(f"{lot}_units"), prev(f"{lot}_cost_eur")
+                f[f"{lot}_units"] = f"={pu}-{take}"
+                f[f"{lot}_cost_eur"] = f"=IF({pu}=0,0,{pc}*({pu}-{take})/{pu})"
+                f[f"{lot}_gain_eur"] = (
+                    f"={take}*{pr}-{c('fee')}*{take}/{q}-IF({pu}=0,0,{pc}*{take}/{pu})"
+                )
         elif ev != "valuation":
             raise ValueError(ev)
         f["nav_eur"] = (
             f"={c('cash_EUR')}+{c('cash_USD')}/{fx}"
-            f"+({c('W1_units')}+{c('W2_units')})*{c('close_W')}+{c('B1_units')}*{c('close_B')}"
+            f"+({c('W1_units')}+{c('W2_units')}+{c('W3_units')})*{c('close_W')}"
+            f"+{c('B1_units')}*{c('close_B')}"
             f"+{c('S1_units')}*{c('close_S')}/{fx}"
             f"+({c('rec_gross_usd')}-{c('rec_wht_usd')})/{fx}"
         )
@@ -164,24 +177,28 @@ def portfolio_sheet(wb: Workbook, title: str, events: list[tuple[str, str, float
 
 P8020 = [
     ("2025-01-02", "contribution EUR", 100000.0, 0.0),
-    ("2025-01-03", "buy W lot1", 790.0, 100.35),
+    ("2025-01-03", "buy W lot1", 390.0, 100.35),
     ("2025-01-03", "fx EUR->USD", 20000.0, 0.0),
+    ("2025-01-06", "buy W lot2", 400.0, 100.68),
     ("2025-01-06", "buy S lot1", 100.0, 201.71),
+    ("2025-01-20", "valuation", 0.0, 0.0),  # US holiday: FXS at its 2025-01-17 close
     ("2025-02-07", "dividend ex-date S", 0.0, 0.0),
     ("2025-02-14", "contribution EUR", 1000.0, 0.0),
-    ("2025-02-14", "buy W lot2", 9.0, 101.43),
-    ("2025-02-17", "split S", 0.0, 0.0),
+    ("2025-02-14", "buy W lot3", 9.0, 101.43),
+    ("2025-02-17", "valuation", 0.0, 0.0),  # US holiday: FXS at its 2025-02-14 close
+    ("2025-02-18", "split S", 0.0, 0.0),
     ("2025-02-21", "dividend payment S", 0.0, 0.0),
-    ("2025-03-31", "sell W FIFO lot1", -100.0, 102.85),
+    ("2025-03-31", "sell W FIFO", -500.0, 102.85),
     ("2025-04-04", "valuation", 0.0, 0.0),
 ]
 P0 = [
     ("2025-01-02", "contribution EUR", 100000.0, 0.0),
-    ("2025-01-03", "buy W lot1", 790.0, 100.35),
+    ("2025-01-03", "buy W lot1", 390.0, 100.35),
     ("2025-01-03", "buy B lot1", 390.0, 50.40),
+    ("2025-01-06", "buy W lot2", 400.0, 100.68),
     ("2025-02-14", "contribution EUR", 1000.0, 0.0),
-    ("2025-02-14", "buy W lot2", 9.0, 101.43),
-    ("2025-03-31", "sell W FIFO lot1", -100.0, 102.85),
+    ("2025-02-14", "buy W lot3", 9.0, 101.43),
+    ("2025-03-31", "sell W FIFO", -500.0, 102.85),
     ("2025-04-04", "valuation", 0.0, 0.0),
 ]
 

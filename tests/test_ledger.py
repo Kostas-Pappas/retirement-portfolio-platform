@@ -248,3 +248,37 @@ def test_reconciliation_catches_a_wrong_cost(tmp_path: Path) -> None:
     res.daily.loc[res.daily.index[-1], "nav_eur"] += 0.02  # outside the 1-cent tolerance
     bad = [c for c in reconcile(fx, "P0", res, sheet_path(fx)) if not c.ok]
     assert [c.item for c in bad] == ["NAV EUR"]
+
+
+def test_closed_market_values_at_last_close_and_refuses_trades() -> None:
+    px = _prices(s=50.0)
+    holiday = pd.Timestamp("2025-01-20")  # US holiday: Xetra trades, the US stock does not
+    px = px[~((px["id"] == STK.id) & (px["value_date"] == holiday))]
+    px.loc[(px["id"] == STK.id) & (px["value_date"] == pd.Timestamp("2025-01-17")), "value"] = 55.0
+    md = MarketData(px)
+    orders = [
+        Contribution(_d("2025-01-02"), "EUR", 10_000.0),
+        Contribution(_d("2025-01-02"), "USD", 6_000.0),
+        Trade(_d("2025-01-02"), ETF.id, 10, 100.0),
+        Trade(_d("2025-01-02"), STK.id, 100, 50.0),
+    ]
+    res = Ledger([ETF, STK], ZERO, md).run(orders, _d("2025-01-02"), _d("2025-01-21"))
+    day = res.daily.set_index("date").loc[_d("2025-01-20")]
+    assert day["positions_eur"] == pytest.approx(10 * 100.0 + 100 * 55.0 / 1.10)
+    with pytest.raises(ValueError, match="no close that day"):
+        Ledger([ETF, STK], ZERO, md).run(
+            [*orders, Trade(_d("2025-01-20"), STK.id, -10, 55.0)],
+            _d("2025-01-02"),
+            _d("2025-01-21"),
+        )
+
+
+def test_a_close_older_than_the_stale_limit_is_refused() -> None:
+    px = _prices()
+    px = px[~((px["id"] == STK.id) & (px["value_date"] > pd.Timestamp("2025-01-03")))]
+    orders = [
+        Contribution(_d("2025-01-02"), "USD", 6_000.0),
+        Trade(_d("2025-01-02"), STK.id, 10, 50.0),
+    ]
+    with pytest.raises(LookupError, match="no close"):
+        Ledger([ETF, STK], ZERO, MarketData(px)).run(orders, _d("2025-01-02"), _d("2025-01-31"))
