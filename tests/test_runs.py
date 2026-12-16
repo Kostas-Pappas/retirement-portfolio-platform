@@ -34,17 +34,17 @@ def test_reader_does_not_see_running_run(ws: Workspace, writer: Writer) -> None:
     store, _ = writer
     staged = store.begin("test")
     staged.write_text("partial.txt", "half")
-    reader = open_reader(ws)
-    assert reader.completed_runs() == []
-    with pytest.raises(PublicationError):
-        reader.open_completed(staged.run_id)
-    staged.publish()
-    assert [r.run_id for r in reader.completed_runs()] == [staged.run_id]
+    with open_reader(ws) as reader:
+        assert reader.completed_runs() == []
+        with pytest.raises(PublicationError):
+            reader.open_completed(staged.run_id)
+        staged.publish()
+        assert [r.run_id for r in reader.completed_runs()] == [staged.run_id]
 
 
 def test_reader_cannot_write(ws: Workspace) -> None:
-    with pytest.raises(PublicationError):
-        open_reader(ws).begin("test")
+    with open_reader(ws) as reader, pytest.raises(PublicationError):
+        reader.begin("test")
 
 
 def test_exception_marks_failed_and_removes_staging(ws: Workspace, writer: Writer) -> None:
@@ -101,7 +101,8 @@ def test_crash_after_rename_is_finalised(
     with pytest.raises(SystemExit):
         r.publish()
     assert (ws.runs_dir / r.run_id).is_dir()
-    assert open_reader(ws).completed_runs() == []  # still invisible
+    with open_reader(ws) as reader:
+        assert reader.completed_runs() == []  # still invisible
     engine.dispose()
     store2, engine2, report = open_writer(ws)
     assert report.finalised == [r.run_id]

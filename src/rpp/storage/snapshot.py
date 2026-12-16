@@ -19,6 +19,7 @@ import sqlite3
 import tarfile
 import tempfile
 import uuid
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -38,15 +39,16 @@ class SnapshotError(RuntimeError):
 
 
 def _backup_catalog(src: Path, dst: Path) -> None:
-    with sqlite3.connect(src) as s, sqlite3.connect(dst) as d:
+    # closing(): sqlite3's own context manager commits but does not close, and an open handle
+    # locks the file on Windows.
+    with closing(sqlite3.connect(src)) as s, closing(sqlite3.connect(dst)) as d:
         s.backup(d)
-    # Make the backup self-contained (no WAL side files).
-    with sqlite3.connect(dst) as d:
+        # Make the backup self-contained (no WAL side files).
         d.execute("PRAGMA journal_mode=DELETE")
 
 
 def _completed_runs(catalog_copy: Path) -> dict[str, dict[str, str]]:
-    with sqlite3.connect(catalog_copy) as c:
+    with closing(sqlite3.connect(catalog_copy)) as c:
         rows = c.execute(
             "SELECT a.run_id, a.relpath, a.sha256 FROM artifact a "
             "JOIN run r ON r.run_id = a.run_id WHERE r.status = 'complete'"
@@ -128,7 +130,7 @@ def restore_snapshot(archive: Path, target_root: Path) -> Workspace:
         if not p.is_file() or sha256_file(p) != sha:
             raise SnapshotError(f"hash mismatch after restore: {rel}")
     ws = Workspace(root=target_root)
-    with sqlite3.connect(ws.catalog_path) as c:
+    with closing(sqlite3.connect(ws.catalog_path)) as c:
         (result,) = c.execute("PRAGMA integrity_check").fetchone()
     if result != "ok":
         raise SnapshotError(f"catalog integrity check failed: {result}")
@@ -136,7 +138,7 @@ def restore_snapshot(archive: Path, target_root: Path) -> Workspace:
         verified = {a.relpath: a.sha256 for a in verify_run_dir(ws.runs_dir / run_id)}
         if verified != artifacts:
             raise SnapshotError(f"restored run {run_id} differs from catalog")
-    with sqlite3.connect(ws.catalog_path) as c:
+    with closing(sqlite3.connect(ws.catalog_path)) as c:
         c.execute("PRAGMA journal_mode=WAL")  # back to normal workspace mode
     for d in (ws.bundles_dir, ws.staging_dir, ws.snapshots_dir):
         d.mkdir(parents=True, exist_ok=True)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import sqlite3
 import tarfile
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -38,9 +39,9 @@ def test_round_trip_restores_completed_runs_exactly(
     archive = create_snapshot(ws, engine)
     restored = restore_snapshot(archive, tmp_path / "elsewhere")
 
-    reader = open_reader(restored)
-    assert [r.run_id for r in reader.completed_runs()] == [rid]
-    path = reader.open_completed(rid)  # verifies hashes
+    with open_reader(restored) as reader:
+        assert [r.run_id for r in reader.completed_runs()] == [rid]
+        path = reader.open_completed(rid)  # verifies hashes
     assert (path / "report.html").read_text() == "<h1>P0 vs 80/20</h1>"
     assert (restored.bundles_dir / "b1" / "prices.parquet").read_bytes() == b"PAR1fake"
     assert not (restored.runs_dir / running.run_id).exists()
@@ -50,7 +51,7 @@ def test_round_trip_restores_completed_runs_exactly(
 def test_snapshot_is_registered(ws: Workspace, writer: Writer) -> None:
     _, engine = writer
     create_snapshot(ws, engine)
-    with sqlite3.connect(ws.catalog_path) as c:
+    with closing(sqlite3.connect(ws.catalog_path)) as c:
         assert c.execute("SELECT COUNT(*) FROM snapshot").fetchone()[0] == 1
 
 

@@ -31,15 +31,18 @@ def main(argv: list[str] | None = None) -> int:
         ws = init_workspace(args.root)
         print(f"workspace ready: {ws.root}")
     elif args.cmd == "recover":
-        _, _, report = open_writer(Workspace(root=args.root.resolve()))
+        store, _, report = open_writer(Workspace(root=args.root.resolve()))
+        store.close()
         print(report)
     elif args.cmd == "runs":
-        for r in open_reader(Workspace(root=args.root.resolve())).completed_runs():
-            print(f"{r.run_id}\t{r.kind}\t{r.completed_at}\t{r.manifest_sha256}")
+        with open_reader(Workspace(root=args.root.resolve())) as reader:
+            for r in reader.completed_runs():
+                print(f"{r.run_id}\t{r.kind}\t{r.completed_at}\t{r.manifest_sha256}")
     elif args.cmd == "snapshot":
         ws = Workspace(root=args.root.resolve())
-        _, engine, _ = open_writer(ws)
-        print(create_snapshot(ws, engine))
+        store, engine, _ = open_writer(ws)
+        with store:
+            print(create_snapshot(ws, engine))
     elif args.cmd == "restore":
         ws = restore_snapshot(args.archive, args.target.resolve())
         print(f"restored and verified: {ws.root}")

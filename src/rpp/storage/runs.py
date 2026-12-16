@@ -195,6 +195,16 @@ class RunStore:
         if not read_only:
             workspace.staging_dir.mkdir(parents=True, exist_ok=True)
 
+    def close(self) -> None:
+        """Release all SQLite connections (open handles lock files on Windows)."""
+        self.engine.dispose()
+
+    def __enter__(self) -> RunStore:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
     def _require_writer(self) -> None:
         if self.read_only:
             raise PublicationError("this RunStore is read-only")
