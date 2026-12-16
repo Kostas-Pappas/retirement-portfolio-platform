@@ -45,6 +45,7 @@ def run_rules(bundle: Bundle, canon: Canonical, th: Thresholds) -> list[Issue]:
     out: list[Issue] = []
     out += _unknown_ids(spec, canon)
     out += _duplicates(px)
+    out += _duplicate_events(canon)
     if out:  # identity or uniqueness broken: series checks would be meaningless
         return out
     out += _bad_values(px, [i for i, s in spec.items() if s.get("role") in SIGNED_ROLES])
@@ -127,6 +128,29 @@ def _duplicates(px: pd.DataFrame) -> list[Issue]:
             count=len(d),
         )
     ]
+
+
+def _duplicate_events(canon: Canonical) -> list[Issue]:
+    """Corporate actions are vintaged by (id, ex_date, dividend_type) and (id, effective_date):
+    two rows on one key in a bundle would leave only one visible, so refuse them."""
+    out: list[Issue] = []
+    for table, key in (
+        ("dividends", ["id", "ex_date", "dividend_type"]),
+        ("splits", ["id", "effective_date"]),
+    ):
+        df = canon.tables()[table]
+        d = df[df.duplicated(key, keep=False)] if not df.empty else df
+        if not d.empty:
+            out.append(
+                Issue(
+                    "duplicate_key",
+                    Severity.CRITICAL,
+                    f"{len(d)} {table} rows share ({', '.join(key)}) within the bundle",
+                    id=str(d["id"].iloc[0]),
+                    count=len(d),
+                )
+            )
+    return out
 
 
 def _bad_values(px: pd.DataFrame, signed_ids: list[str]) -> list[Issue]:

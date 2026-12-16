@@ -41,12 +41,35 @@ def splice(prices: pd.DataFrame, cash_cfg: dict[str, Any]) -> pd.DataFrame:
     return out
 
 
+MAX_ACCRUAL_DAYS = 5  # longest TARGET closure: Maundy Thursday to Easter Tuesday
+
+
 def compound_act360(fixings: pd.DataFrame) -> pd.Series:
     """Cash growth index (start = 1.0): each fixing accrues simple ACT/360 interest for the
-    calendar days until the next fixing, compounded across fixings."""
+    calendar days until the next fixing, compounded across fixings.
+
+    Refuses to let a fixing accrue over a suspicious gap: more than ``MAX_ACCRUAL_DAYS``
+    calendar days, or, where the source series changes (EONIA -> EUR STR), any missing weekday,
+    so EONIA can never cover a missing EUR STR day.
+    """
     f = fixings.sort_values("value_date")
     d = pd.to_datetime(f["value_date"]).to_numpy()
     days = np.diff(d).astype("timedelta64[D]").astype(float)
+    src = (
+        f["source_id"].astype(str).to_numpy()
+        if "source_id" in f.columns
+        else np.full(len(f), "", dtype=object)
+    )
+    for i in (int(k) for k in np.flatnonzero(days > 1)):
+        lo, hi = pd.Timestamp(d[i]), pd.Timestamp(d[i + 1])
+        crosses = bool(src[i] != src[i + 1])
+        weekdays_between = len(pd.bdate_range(lo + pd.Timedelta(days=1), hi - pd.Timedelta(days=1)))
+        if days[i] > MAX_ACCRUAL_DAYS or (crosses and weekdays_between):
+            raise ValueError(
+                f"fixing gap {lo.date()} -> {hi.date()} ({int(days[i])} days"
+                f"{', across ' + str(src[i]) + ' -> ' + str(src[i + 1]) if crosses else ''}): "
+                "fill the missing fixing in the data, never by accrual"
+            )
     growth = 1.0 + f["rate"].to_numpy()[:-1] / 100.0 * days / 360.0
     index = np.concatenate([[1.0], np.cumprod(growth)])
     return pd.Series(index, index=pd.DatetimeIndex(d, name="value_date"), name="cash_index")

@@ -166,3 +166,32 @@ def test_ecb_verified_fixtures_splice_and_weekend_accrual() -> None:
         expected *= 1 + r / 100 / 360
         nxt = pd.Timestamp(d) + pd.Timedelta(days=1)
         assert idx[nxt] == pytest.approx(expected, rel=1e-15)
+
+
+def test_missing_first_estr_day_is_never_covered_by_eonia() -> None:
+    px = pd.DataFrame(
+        [
+            {"id": "EONIA Index", "field": "px_last", "value_date": pd.Timestamp(d), "value": v}
+            for d, v in (("2019-09-27", -0.452), ("2019-09-30", -0.451), ("2019-10-01", -0.464))
+        ]
+        + [
+            {"id": "ESTRON Index", "field": "px_last", "value_date": pd.Timestamp(d), "value": v}
+            for d, v in (("2019-10-02", -0.551), ("2019-10-03", -0.555))
+        ]
+    )
+    s = splice(px, CASH)
+    assert list(s["value_date"].dt.strftime("%m-%d")) == ["09-27", "09-30", "10-02", "10-03"]
+    with pytest.raises(ValueError, match="across EONIA Index -> ESTRON Index"):
+        compound_act360(s)
+
+
+def test_long_gaps_are_refused_but_easter_is_not() -> None:
+    def fx(days: list[str]) -> pd.DataFrame:
+        return pd.DataFrame(
+            {"value_date": pd.to_datetime(days), "rate": -0.5, "source_id": "ESTRON Index"}
+        )
+
+    # Maundy Thursday -> Easter Tuesday 2021 (Good Friday and Easter Monday closed): 5 days.
+    assert len(compound_act360(fx(["2021-04-01", "2021-04-06", "2021-04-07"]))) == 3
+    with pytest.raises(ValueError, match="fixing gap"):
+        compound_act360(fx(["2021-04-01", "2021-04-08"]))

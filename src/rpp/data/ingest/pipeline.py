@@ -104,37 +104,75 @@ def _refuse_duplicate(ws: Workspace, bundle: Bundle) -> None:
         )
 
 
+# table -> (key, compared columns, date column, group for backfill and reporting)
+_VINTAGED: dict[str, tuple[list[str], list[str], str, list[str]]] = {
+    "prices": (["id", "field", "value_date"], ["value"], "value_date", ["id", "field"]),
+    "dividends": (
+        ["id", "ex_date", "dividend_type"],
+        ["amount", "pay_date", "currency"],
+        "ex_date",
+        ["id"],
+    ),
+    "splits": (["id", "effective_date"], ["ratio"], "effective_date", ["id"]),
+}
+
+
+def _differs(new: pd.Series, old: pd.Series) -> pd.Series:
+    if pd.api.types.is_numeric_dtype(new) and pd.api.types.is_numeric_dtype(old):
+        n, o = new.astype("float64"), old.astype("float64")
+        both_nan = n.isna() & o.isna()
+        return ~both_nan & ~((n - o).abs() <= 1e-9 * o.abs().clip(lower=1))
+    return new.astype(str).where(new.notna(), "<NA>") != old.astype(str).where(old.notna(), "<NA>")
+
+
 def _revisions(ws: Workspace, canon: Canonical, bundle_created: pd.Timestamp) -> list[Issue]:
-    """Compare prices with the latest earlier vintage; stamp changed values as known late."""
-    old = load_table(ws, "prices")
-    if old.empty or canon.prices.empty:
-        return []
-    key = ["id", "field", "value_date"]
-    old = old.sort_values("ingested_at", kind="stable").drop_duplicates(key, keep="last")
-    old = old.assign(value_date=pd.to_datetime(old["value_date"]))
-    new = canon.prices.assign(value_date=pd.to_datetime(canon.prices["value_date"]))
-    j = new.reset_index().merge(old[[*key, "value"]], on=key, suffixes=("", "_old"))
-    changed = j[(j["value"] - j["value_old"]).abs() > 1e-9 * j["value_old"].abs().clip(lower=1)]
-    if changed.empty:
-        return []
-    idx = changed["index"].to_numpy()
-    px = canon.prices
-    stamped = pd.to_datetime(px.loc[idx, "available_at"], utc=True).clip(lower=bundle_created)
-    px.loc[idx, "available_at"] = stamped.to_numpy()
-    px.loc[idx, "available_at_source"] = "revision:bundle_created_at"
-    out = []
-    for (sid, fld), g in changed.groupby(["id", "field"]):
-        out.append(
-            Issue(
-                "revision",
-                Severity.WARNING,
-                f"{fld}: {len(g)} values differ from earlier bundles (kept as new vintages, "
-                f"available only from this bundle's creation, {bundle_created.isoformat()})",
-                id=str(sid),
-                value_date=str(pd.Timestamp(g["value_date"].iloc[0]).date()),
-                count=len(g),
-            )
+    """Compare with the latest earlier vintage. Changed values (revisions) and old dates that
+    first appear now (backfills) are stamped as known only from this bundle's creation."""
+    out: list[Issue] = []
+    tables = canon.tables()
+    for table, (key, cols, date_col, group) in _VINTAGED.items():
+        new_t = tables[table]
+        old = load_table(ws, table)
+        if old.empty or new_t.empty:
+            continue
+        old = old.assign(**{date_col: pd.to_datetime(old[date_col])})
+        old = old.sort_values("ingested_at", kind="stable").drop_duplicates(key, keep="last")
+        new = new_t.assign(**{date_col: pd.to_datetime(new_t[date_col])}).reset_index()
+        j = new.merge(old[[*key, *cols]], on=key, how="left", suffixes=("", "_old"), indicator=True)
+        matched = j["_merge"] == "both"
+        changed = matched & pd.concat([_differs(j[c], j[f"{c}_old"]) for c in cols], axis=1).any(
+            axis=1
         )
+        last_old = old.groupby(group)[date_col].max().rename("_old_max").reset_index()
+        j = j.merge(last_old, on=group, how="left")
+        backfill = (j["_merge"] == "left_only") & (j[date_col] <= j["_old_max"])
+        for mask, label in ((changed, "revision"), (backfill, "backfill")):
+            if not mask.any():
+                continue
+            idx = j.loc[mask, "index"].to_numpy()
+            current = pd.to_datetime(new_t.loc[idx, "available_at"], utc=True)
+            new_t.loc[idx, "available_at"] = current.fillna(bundle_created).clip(
+                lower=bundle_created
+            )
+            new_t.loc[idx, "available_at_source"] = f"{label}:bundle_created_at"
+            what = (
+                "values differ from earlier bundles (kept as new vintages"
+                if label == "revision"
+                else "dates inside earlier bundles' coverage appear for the first time (backfill"
+            )
+            for gkey, g in j[mask].groupby(group):
+                gk = gkey if isinstance(gkey, tuple) else (gkey,)
+                out.append(
+                    Issue(
+                        label,
+                        Severity.WARNING,
+                        f"{table} {'/'.join(map(str, gk[1:])) or ''}: {len(g)} {what}, "
+                        f"available only from {bundle_created.isoformat()})",
+                        id=str(gk[0]),
+                        value_date=str(pd.Timestamp(g[date_col].iloc[0]).date()),
+                        count=len(g),
+                    )
+                )
     return out
 
 

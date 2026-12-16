@@ -377,3 +377,54 @@ def test_name_check_and_optional_security(ws: Workspace, tmp_path: Path) -> None
     issues = {(i["rule"], i["id"]): i["severity"] for i in _report(res.run_dir)["issues"]}
     assert issues[("name_mismatch", "ESTRON Index")] == "critical"
     assert issues[("no_data", "NOPE Index")] == "warning"
+
+
+def _div_fake(rows: list[dict]) -> FakeBql:  # type: ignore[type-arg]
+    div = dividend_rows("EUNL GY Equity", rows)
+    return _tweak("dividends", lambda _d: div)
+
+
+def test_restated_dividend_is_one_row_and_changed_amount_is_a_revision(
+    ws: Workspace, tmp_path: Path
+) -> None:
+    T = pd.Timestamp
+    row = {"EX_DATE": T("2023-03-15"), "DECLARED_DATE": T("2023-03-01"), "TYPE": "Income",
+           "dividends": 0.5, "STATUS": "P"}  # fmt: skip
+    ingest_bundle(ws, _bundle(tmp_path, _div_fake([row]), name="a"))
+    # Same dividend, only the status changed (P -> F): a new vintage, but still one dividend.
+    res = ingest_bundle(ws, _bundle(tmp_path, _div_fake([{**row, "STATUS": "F"}]), name="b"))
+    assert res.accepted and "revision" not in _rules(_report(res.run_dir))
+    divs = load_table(ws, "dividends")
+    assert len(as_of(divs, "dividends", datetime(2100, 1, 1, tzinfo=UTC))) == 1
+    # A changed amount is a revision, known only from the later bundle.
+    res = ingest_bundle(ws, _bundle(tmp_path, _div_fake([{**row, "dividends": 0.55}]), name="c"))
+    assert res.accepted and "revision" in _rules(_report(res.run_dir))
+    divs = load_table(ws, "dividends")
+    revised = divs[divs["bundle_id"] == res.bundle_id]
+    assert set(revised["available_at_source"]) == {"revision:bundle_created_at"}
+    assert list(as_of(divs, "dividends", datetime(2023, 6, 1, tzinfo=UTC))["amount"]) == [0.5]
+    assert list(as_of(divs, "dividends", datetime(2100, 1, 1, tzinfo=UTC))["amount"]) == [0.55]
+
+
+def test_duplicate_dividend_key_in_one_bundle_is_rejected(ws: Workspace, tmp_path: Path) -> None:
+    row = {"EX_DATE": pd.Timestamp("2023-03-15"), "TYPE": "Income", "dividends": 0.5}
+    res = ingest_bundle(ws, _bundle(tmp_path, _div_fake([row, {**row, "dividends": 0.6}])))
+    assert not res.accepted and "duplicate_key" in _rules(_report(res.run_dir))
+
+
+def test_backfilled_old_dates_are_known_only_from_the_later_bundle(
+    ws: Workspace, tmp_path: Path
+) -> None:
+    def drop_march(d: pd.DataFrame) -> pd.DataFrame:
+        m = (d.index == "EUNL GY Equity") & (pd.to_datetime(d["DATE"]).dt.month == 3)
+        return d[~m]
+
+    ingest_bundle(ws, _bundle(tmp_path, _tweak("px_last", drop_march), name="a"))
+    res = ingest_bundle(ws, _bundle(tmp_path, name="b"))
+    assert res.accepted and "backfill" in _rules(_report(res.run_dir))
+    px = load_table(ws, "prices")
+    later = px[(px["bundle_id"] == res.bundle_id) & (px["id"] == "EUNL GY Equity")]
+    later = later[later["field"] == "px_last"]
+    march = pd.to_datetime(later["value_date"]).dt.month == 3
+    assert set(later.loc[march, "available_at_source"]) == {"backfill:bundle_created_at"}
+    assert "backfill:bundle_created_at" not in set(later.loc[~march, "available_at_source"])
