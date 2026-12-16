@@ -135,3 +135,29 @@ def test_cutover_with_pks_bloomberg_fixtures() -> None:
         ("EONIA Index", "2019-09-30"): -0.451,
         ("ESTRON Index", "2019-10-01"): -0.549,
     }
+
+
+def test_ecb_verified_fixtures_splice_and_weekend_accrual() -> None:
+    """EONIA and EUR STR fixings that the reviewer matched exactly to the ECB Data Portal
+    (EON.D.EONIA_TO.RATE, EST.B.EU000A2X2A25.WT) and to Bloomberg, 2026-12-16."""
+    eonia = {"2019-09-27": -0.452, "2019-09-30": -0.451, "2019-10-01": -0.464,
+             "2019-10-02": -0.466, "2019-10-03": -0.470, "2019-10-04": -0.468}  # fmt: skip
+    estr = {"2019-10-01": -0.549, "2019-10-02": -0.551, "2019-10-03": -0.555,
+            "2019-10-04": -0.553}  # fmt: skip
+    px = pd.DataFrame(
+        [
+            {"id": sid, "field": "px_last", "value_date": pd.Timestamp(d), "value": v}
+            for sid, vals in (("EONIA Index", eonia), ("ESTRON Index", estr))
+            for d, v in vals.items()
+        ]
+    )
+    s = splice(px, CASH)
+    assert list(s["rate"]) == [-0.452, -0.451, -0.549, -0.551, -0.555, -0.553]
+    idx = compound_act360(s)
+    # Friday 2019-09-27 accrues 3 calendar days at EONIA; 2019-09-30 one day at EONIA; then STR.
+    expected = (1 - 0.00452 * 3 / 360) * (1 - 0.00451 / 360)
+    assert idx[pd.Timestamp("2019-10-01")] == pytest.approx(expected, rel=1e-15)
+    for d, r in (("2019-10-01", -0.549), ("2019-10-02", -0.551), ("2019-10-03", -0.555)):
+        expected *= 1 + r / 100 / 360
+        nxt = pd.Timestamp(d) + pd.Timedelta(days=1)
+        assert idx[nxt] == pytest.approx(expected, rel=1e-15)

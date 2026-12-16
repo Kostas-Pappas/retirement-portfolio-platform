@@ -46,7 +46,8 @@ In PK's first bundle `eco_release_dt` returned one row per month-end observation
 - **EUR cash**: unadjusted EONIA through 2019-09-30, €STR from 2019-10-01, compounded ACT/360 (`cash_rate` in the spec; `rpp.data.pit.cash.splice` and `compound_act360`). Each segment is cut strictly by date: Bloomberg keeps printing EONIA after the switch (e.g. -0.464 on 2019-10-01), and it is never used, even when an €STR fixing is missing. Tested with PK's Bloomberg values.
 - **Pre-€STR** (sensitivity only, 2017-03-15 to 2019-09-30): no Bloomberg ticker found yet, so not downloaded.
 - `expected_name_contains` makes a wrong ticker a critical `name_mismatch`. `required: false` turns a security's `no_data` and `name_mismatch` into warnings.
-- Still open: checking CPALEMU, EONIA and €STR values against ECB-published values (base year for HICP).
+- **Cross-checked against the ECB Data Portal** (reviewer, 2026-12-16): `CPALEMU Index` is ECB `ICP.M.U2.N.000000.4.INX` (overall index, 2015=100) rebased: ECB/Bloomberg = 1.2875 constant within rounding for 2019-01/03/06/09, month-on-month changes agree to ≤4e-5, so it is on a ~2025=100 base. Use ratios, never levels across sources. `EONIA Index` equals ECB `EON.D.EONIA_TO.RATE` and `ESTRON Index` equals ECB `EST.B.EU000A2X2A25.WT` exactly on 2019-09-27 to 2019-10-04 (used as test fixtures). The ECB key `...4D0.INX` returns 404; the working key is `...4.INX`.
+- Pre-€STR is not in the ECB API either (historical file only): whether to keep that sensitivity is with PK.
 
 ## Data quality rules
 | Rule | Severity |

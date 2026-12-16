@@ -25,7 +25,7 @@ securities:
   # not downloaded. Add it here (purpose: cash_sensitivity, required: false) once one is found.
   # Inflation (decision D5-01)
   - {id: "CPALEMU Index", role: macro, purpose: real_return_deflator, expected_name_contains: "HICP",
-     label: "Euro-area HICP all items (ECB HICP.M.U2.N.000000.4D0.INX)"}
+     label: "Euro-area HICP all items (ECB ICP.M.U2.N.000000.4.INX, rebased ~2025=100)"}
   - {id: "CPTFEMU Index", role: macro, purpose: linker_indexation,
      label: "Euro-area HICP ex tobacco, unrevised"}
 
