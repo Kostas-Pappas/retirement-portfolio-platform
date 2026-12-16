@@ -56,6 +56,8 @@ def test_correlated_normal_rejects_bad_inputs() -> None:
         correlated_normal(g, _MEAN, _COV + np.triu(np.full((3, 3), 0.01), 1), 1)
     with pytest.raises(ValueError, match="mean must be"):
         correlated_normal(g, _MEAN[:2], _COV, 1)
+    with pytest.raises(ValueError, match="mean must be"):
+        correlated_normal(g, np.array(0.05), _COV, 1)
     with pytest.raises(np.linalg.LinAlgError):
         correlated_normal(g, _MEAN[:2], np.array([[1.0, 1.0], [1.0, 1.0]]), 1)
 
