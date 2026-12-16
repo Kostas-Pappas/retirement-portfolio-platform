@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 
 from rpp.data.bquant.downloader import DownloadSpec
-from rpp.data.pit.cash import compound_act360, splice
+from rpp.data.pit.cash import compound_act360, missing_fixings, splice
 
 CASH = {
     "day_count": "ACT/360",
@@ -16,7 +16,6 @@ CASH = {
         {"id": "EONIA Index", "from": None, "to": "2019-09-30"},
         {"id": "ESTRON Index", "from": "2019-10-01", "to": None},
     ],
-    "sensitivity": [{"id": "ESTRPRE Index", "from": "2017-03-15", "to": "2019-09-30"}],
 }
 
 
@@ -29,7 +28,6 @@ PRICES = pd.concat(
     [
         _px("EONIA Index", "2019-09-02", "2019-10-31", -0.40),  # continues after 2019-09-30
         _px("ESTRON Index", "2019-10-01", "2019-10-31", -0.55),
-        _px("ESTRPRE Index", "2017-03-15", "2019-10-31", -0.45),
     ]
 )
 
@@ -41,14 +39,6 @@ def test_base_splice_cuts_each_series_at_its_dates() -> None:
     assert eonia.max() == pd.Timestamp("2019-09-30")  # EONIA after the switch never leaks in
     assert estr.min() == pd.Timestamp("2019-10-01")
     assert not s["value_date"].duplicated().any()
-    assert "ESTRPRE Index" not in set(s["source_id"])  # sensitivity never in the base case
-
-
-def test_sensitivity_window_only() -> None:
-    s = splice(PRICES, CASH, "sensitivity")
-    assert set(s["source_id"]) == {"ESTRPRE Index"}
-    assert s["value_date"].min() == pd.Timestamp("2017-03-15")
-    assert s["value_date"].max() == pd.Timestamp("2019-09-30")
 
 
 def test_act360_compounding_uses_calendar_days() -> None:
@@ -82,6 +72,13 @@ cash_rate:
     - {id: "EONIA Index", to: 2019-09-30}
     - {id: "ESTRON Index", from: %s}
 """
+
+
+def test_spec_rejects_a_sensitivity_section() -> None:
+    with pytest.raises(ValueError, match="only day_count and base"):
+        DownloadSpec.from_yaml_text(
+            (SPEC % "2019-10-01") + '  sensitivity:\n    - {id: "EONIA Index"}\n'
+        )
 
 
 def test_spec_cash_validation() -> None:
@@ -135,6 +132,14 @@ def test_cutover_with_pks_bloomberg_fixtures() -> None:
         ("EONIA Index", "2019-09-30"): -0.451,
         ("ESTRON Index", "2019-10-01"): -0.549,
     }
+    # With 2019-10-02 also present for EONIA only, the missing EUR STR day stays a visible gap.
+    px2 = pd.concat(
+        [px, pd.DataFrame([{"id": "ESTRON Index", "field": "px_last",
+                            "value_date": pd.Timestamp("2019-10-03"), "value": -0.555}])]
+    )  # fmt: skip
+    s2 = splice(px2, CASH)
+    assert list(missing_fixings(s2)) == [pd.Timestamp("2019-10-02")]
+    assert pd.Timestamp("2019-10-02") not in set(s2["value_date"])
 
 
 def test_ecb_verified_fixtures_splice_and_weekend_accrual() -> None:

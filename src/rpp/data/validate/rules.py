@@ -205,7 +205,7 @@ def _identity(spec: dict[str, Any], ref: pd.DataFrame, px: pd.DataFrame) -> list
 
 
 def _severity(s: dict[str, Any]) -> Severity:
-    """Securities marked ``required: false`` (e.g. a sensitivity series) only warn."""
+    """Securities marked ``required: false`` only warn."""
     return Severity.WARNING if s.get("required") is False else Severity.CRITICAL
 
 
@@ -223,7 +223,7 @@ def _planned_starts(bundle: Bundle) -> dict[str, str]:
     sp = bundle.manifest["spec"]
     starts = {s["id"]: sp["start"] for s in sp["securities"]}
     cash = sp.get("cash_rate") or {}
-    for seg in [*cash.get("base", []), *cash.get("sensitivity", [])]:
+    for seg in cash.get("base", []):
         if seg.get("from"):
             starts[seg["id"]] = max(seg["from"], sp["start"])
     return starts

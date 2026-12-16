@@ -21,8 +21,7 @@ securities:
   - {id: "EONIA Index", role: rate, purpose: cash_base, expected_name_contains: "EONIA",
      label: "EONIA, unadjusted"}
   - {id: "ESTRON Index", role: rate, purpose: cash_base, label: "Euro short-term rate (EUR STR)"}
-  # Pre-EUR STR (sensitivity 2017-03-15 to 2019-09-30): no Bloomberg ticker found yet, so it is
-  # not downloaded. Add it here (purpose: cash_sensitivity, required: false) once one is found.
+  # No pre-EUR STR series and no EONIA fallback after the switch (PK, D5-02).
   # Inflation (decision D5-01)
   - {id: "CPALEMU Index", role: macro, purpose: real_return_deflator, expected_name_contains: "HICP",
      label: "Euro-area HICP all items (ECB ICP.M.U2.N.000000.4.INX, rebased ~2025=100)"}
@@ -34,4 +33,3 @@ cash_rate:
   base:
     - {id: "EONIA Index", to: 2019-09-30}
     - {id: "ESTRON Index", from: 2019-10-01}
-  sensitivity: []

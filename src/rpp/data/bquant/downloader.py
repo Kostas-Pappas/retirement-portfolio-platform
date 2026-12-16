@@ -37,7 +37,7 @@ from rpp.data.bundle import FORMAT, FORMAT_VERSION, MANIFEST_NAME, RAW_DIR, sha2
 DOWNLOADER_VERSION = "1.0.0"
 ROLES = ("etf_listing", "index", "fx", "rate", "macro")
 # What a series is for. Only one purpose may deflate real returns (decision D5-01).
-PURPOSES = ("real_return_deflator", "linker_indexation", "cash_base", "cash_sensitivity")
+PURPOSES = ("real_return_deflator", "linker_indexation", "cash_base")
 
 
 class _Item(Protocol):
@@ -213,7 +213,9 @@ def _check_cash(cash: dict[str, Any], secs: dict[str, dict[str, Any]]) -> dict[s
     if cash.get("day_count") != "ACT/360":
         raise ValueError("cash_rate.day_count must be ACT/360 (decision D5-02)")
     out: dict[str, Any] = {"day_count": "ACT/360"}
-    for part in ("base", "sensitivity"):
+    if set(cash) - {"day_count", "base"}:
+        raise ValueError(f"cash_rate allows only day_count and base, got {sorted(cash)}")
+    for part in ("base",):
         segs = []
         for seg in cash.get(part) or []:
             sid = seg.get("id")
