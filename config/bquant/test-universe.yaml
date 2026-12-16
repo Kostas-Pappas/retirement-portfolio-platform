@@ -17,4 +17,6 @@ securities:
   # FX, risk-free and inflation
   - {id: "EURUSD Curncy", role: fx}
   - {id: "ESTRON Index", role: rate}       # euro short-term rate
-  - {id: "CPTFEMU Index", role: macro}     # euro-area HICP, all items (index level)
+  # Euro-area HICP. Bloomberg names this "EU HICP Unrevised Ez Ex Tob": excluding tobacco,
+  # unrevised. Which HICP to deflate by (all items vs ex-tobacco) is PK's methodology call.
+  - {id: "CPTFEMU Index", role: macro}

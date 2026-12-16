@@ -35,7 +35,8 @@ class IngestRules:
 
     price_available_after_days: int = 1  # close of value_date known by 00:00 UTC next day
     rate_available_after_hours: int = 36  # e.g. EUR STR for T is published T+1 ~08:00 CET
-    macro_publication_lag_days: int = 45  # HICP index level; Eurostat final release ~mid-month+1
+    macro_release_after_days: int = 1  # Bloomberg release date (eco_release_dt) + 1 day
+    macro_publication_lag_days: int = 45  # fallback when no release date is matched
     dividend_available_after_days: int = 1  # declared date + 1 day
     # Fallbacks when Bloomberg gives no announcement date: a dividend or split is certainly
     # public by its ex / effective date (00:00 UTC).
@@ -135,6 +136,7 @@ def normalize(
 ) -> tuple[Canonical, list[Issue]]:
     issues: list[Issue] = []
     roles = {s["id"]: s["role"] for s in bundle.securities}
+    core_ids = {i for i, r in roles.items() if r in ("etf_listing", "index")}
     ref_parts: list[pd.DataFrame] = []
     px_parts: list[pd.DataFrame] = []
     div_parts: list[pd.DataFrame] = []
@@ -157,7 +159,7 @@ def normalize(
         if id_col is None:
             issues.append(_schema(q, "no ID column", df))
             continue
-        df, partial = _partial_errors(df, q, id_col)
+        df, partial = _partial_errors(df, q, id_col, core_ids)
         issues += partial
         if q.dataset in ("dividends", "splits"):
             cands: dict[str, tuple[str, ...]] = (
@@ -244,18 +246,50 @@ def normalize(
             )
         )
 
+    prices = _concat(px_parts, PRICE_COLUMNS)
+    macro_release = _concat(rel_parts, MACRO_RELEASE_COLUMNS)
+    _apply_release_dates(prices, macro_release, rules)
     canon = Canonical(
         reference=_concat(ref_parts, REFERENCE_COLUMNS),
-        prices=_concat(px_parts, PRICE_COLUMNS),
+        prices=prices,
         dividends=_concat(div_parts, DIVIDEND_COLUMNS),
         splits=_concat(split_parts, SPLIT_COLUMNS),
-        macro_release=_concat(rel_parts, MACRO_RELEASE_COLUMNS),
+        macro_release=macro_release,
         dropped_missing=dropped,
     )
     for t in canon.tables().values():
         t.insert(0, "bundle_id", bundle.bundle_id)
         t["ingested_at"] = pd.Timestamp(ingested_at)
     return canon, issues
+
+
+def _apply_release_dates(prices: pd.DataFrame, rel: pd.DataFrame, rules: IngestRules) -> None:
+    """Macro observations known from Bloomberg's release date + 1 day, where one is matched.
+
+    In PK's first real bundle, eco_release_dt returned one row per month-end observation with its
+    actual release date (e.g. 2026-09-30 -> 2026-10-16). Unmatched rows keep the lag rule.
+    """
+    if prices.empty or rel.empty:
+        return
+    r = rel.assign(
+        value_date=pd.to_datetime(rel["value_date"]),
+        release=pd.to_datetime(rel["release_date"], errors="coerce"),
+    ).dropna(subset=["release"])
+    r = r[r["release"] >= r["value_date"]].drop_duplicates(["id", "value_date"], keep="last")
+    key = pd.MultiIndex.from_frame(r[["id", "value_date"]])
+    release = pd.Series(r["release"].to_numpy(), index=key)
+    macro = prices["available_at_source"].astype(str).str.startswith("rule:lag_")
+    idx = pd.MultiIndex.from_arrays(
+        [prices.loc[macro, "id"], pd.to_datetime(prices.loc[macro, "value_date"])]
+    )
+    found = release.reindex(idx)
+    hit = found.notna().to_numpy()
+    rows = prices.index[macro][hit]
+    known = pd.to_datetime(found[hit].to_numpy()).tz_localize("UTC") + pd.Timedelta(
+        days=rules.macro_release_after_days
+    )
+    prices.loc[rows, "available_at"] = known
+    prices.loc[rows, "available_at_source"] = "bloomberg:eco_release_dt"
 
 
 def _events(
@@ -310,9 +344,13 @@ def _events(
 
 
 def _partial_errors(
-    df: pd.DataFrame, q: QueryRecord, id_col: str
+    df: pd.DataFrame, q: QueryRecord, id_col: str, critical_ids: set[str]
 ) -> tuple[pd.DataFrame, list[Issue]]:
-    """BQL adds a 'Partial Errors' column when an item fails for some ids: surface it."""
+    """BQL adds a 'Partial Errors' column when an item fails for some ids: surface it.
+
+    Critical only for a required item on a tradable or benchmark security; e.g. crncy() is
+    "unsupported security type" for the HICP index, which is harmless (a warning).
+    """
     col = _col(df, *_PARTIAL_ERRORS)
     if col is None:
         return df, []
@@ -320,7 +358,7 @@ def _partial_errors(
     issues = [
         Issue(
             "partial_error",
-            Severity.CRITICAL if q.required else Severity.WARNING,
+            Severity.CRITICAL if q.required and str(sid) in critical_ids else Severity.WARNING,
             f"{q.query_id}: Bloomberg reported an error for this id: {msg}",
             id=str(sid),
             count=int(n),

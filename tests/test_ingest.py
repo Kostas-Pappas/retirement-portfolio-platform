@@ -42,7 +42,7 @@ def test_clean_bundle_is_accepted_and_readable(ws: Workspace, tmp_path: Path) ->
     assert len(last) == 260 and (last["currency"] == "EUR").all()
     assert set(px["available_at_source"]) == {
         "rule:close_plus_1d",
-        "rule:lag_45d",
+        "bloomberg:eco_release_dt",
         "rule:t_plus_36h",
     }
     ref = load_table(ws, "reference")
@@ -59,8 +59,11 @@ def test_point_in_time_view(ws: Workspace, tmp_path: Path) -> None:
     last = view[(view["id"] == "EUNL GY Equity") & (view["field"] == "px_last")]
     assert pd.to_datetime(last["value_date"]).max() == pd.Timestamp("2023-06-29")
     hicp = view[view["id"] == "CPTFEMU Index"]
-    # 45-day publication rule: May's index level (2023-05-31) is not yet known on 30 June.
-    assert pd.to_datetime(hicp["value_date"]).max() == pd.Timestamp("2023-04-30")
+    # May's HICP (2023-05-31) was released 2023-06-17 in the fake, so known from 18 June.
+    assert pd.to_datetime(hicp["value_date"]).max() == pd.Timestamp("2023-05-31")
+    early = as_of(px, "prices", datetime(2023, 6, 17, 12, tzinfo=UTC))
+    early_hicp = early[early["id"] == "CPTFEMU Index"]
+    assert pd.to_datetime(early_hicp["value_date"]).max() == pd.Timestamp("2023-04-30")
     with pytest.raises(ValueError, match="timezone"):
         as_of(px, "prices", datetime(2023, 6, 30))
 
@@ -328,3 +331,32 @@ def test_bql_placeholder_rows_for_no_events_are_dropped(ws: Workspace, tmp_path:
     rep = _report(res.run_dir)
     assert rep["dropped_missing_values"]["dividends__dividends"] == 2
     assert load_table(ws, "dividends").empty
+
+
+def test_macro_falls_back_to_lag_rule_without_release_dates(ws: Workspace, tmp_path: Path) -> None:
+    res = ingest_bundle(ws, _bundle(tmp_path, FakeBql(fail={"eco_release_dt"})))
+    assert res.accepted
+    hicp = load_table(ws, "prices").query("id == 'CPTFEMU Index'")
+    assert set(hicp["available_at_source"]) == {"rule:lag_45d"}
+
+
+def test_series_starting_after_spec_start_is_flagged(ws: Workspace, tmp_path: Path) -> None:
+    late = _tweak("px_last", lambda d: d[(d.index != "ESTRON Index") | (d["DATE"] >= "2023-06-01")])
+    res = ingest_bundle(ws, _bundle(tmp_path, late))
+    assert res.accepted
+    flagged = [i for i in _report(res.run_dir)["issues"] if i["rule"] == "series_starts_late"]
+    assert [i["id"] for i in flagged] == ["ESTRON Index"]
+
+
+def test_partial_error_on_a_macro_series_is_only_a_warning(ws: Workspace, tmp_path: Path) -> None:
+    def partial(d: pd.DataFrame) -> pd.DataFrame:
+        d = d.copy()
+        d["Partial Errors"] = None
+        d.loc["CPTFEMU Index", "Partial Errors"] = "CPTFEMU Index - unsupported security type"
+        d.loc["CPTFEMU Index", "crncy"] = None
+        return d
+
+    res = ingest_bundle(ws, _bundle(tmp_path, _tweak("crncy", partial)))
+    assert res.accepted
+    issues = [i for i in _report(res.run_dir)["issues"] if i["rule"] == "partial_error"]
+    assert [(i["id"], i["severity"]) for i in issues] == [("CPTFEMU Index", "warning")]

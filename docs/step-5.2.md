@@ -30,14 +30,15 @@ The bundle stores the raw BQL responses. All interpretation happens at ingest, i
 |---|---|---|
 | Daily prices, TR index, bid/ask, volume, AUM | value date + 1 day, 00:00 UTC | `rule:close_plus_1d` |
 | Rates (€STR: published T+1 ~08:00 CET) | value date + 36 hours | `rule:t_plus_36h` |
-| Euro-area HICP index level, dated at month end | period date + 45 days | `rule:lag_45d` |
-| HICP observation not dated at month end | none until the convention is confirmed | `unknown` (+ warning) |
+| Euro-area HICP index level | Bloomberg release date (`eco_release_dt`) + 1 day | `bloomberg:eco_release_dt` |
+| HICP without a matched release date | period date + 45 days (fallback) | `rule:lag_45d` |
+| HICP observation not dated at month end | none (excluded from strict runs) | `unknown` (+ warning) |
 | Dividends | declared date + 1 day if Bloomberg returns one, else the ex date 00:00 UTC | `bloomberg:<column>` / `rule:ex_date` |
 | Splits | effective date 00:00 UTC | `rule:effective_date` |
 | A price changed by a later bundle | max(rule, that bundle's creation time) | `revision:bundle_created_at` |
 | Reference data (ISIN, TER, UCITS flag, …) | the download time: current values are never back-dated | `download_time` |
 
-`eco_release_dt` is downloaded but not yet used: what its dates mean (by `RELEASE_STAGE`) must be confirmed from the first bundle. HICP values are Bloomberg's latest (revised) values, not first releases.
+In PK's first bundle `eco_release_dt` returned one row per month-end observation with its actual release date (e.g. 2026-09-30 released 2026-10-16), so it now sets HICP availability. The series used, `CPTFEMU Index`, is Bloomberg's *unrevised* euro-area HICP excluding tobacco; whether to deflate by that or by all-items HICP is PK's decision.
 
 ## Data quality rules
 | Rule | Severity |
@@ -60,12 +61,15 @@ Rates and macro series are excluded from the gap, stale and jump checks. **Not i
 - All 20 queries returned data. Value columns are named after the full BQL item text, and the response name matches them.
 - `dividends()` columns: `ID, EX_DATE, DATE, PAY_DATE, FREQUENCY, DECLARED_DATE, TYPE, CURRENCY, NET_GROSS, ACT_EST_DEC, STATUS, RECORD_DATE` + the amount column. `stock_splits()`: `ID, DATE, EFFECTIVE_DATE, ANNOUNCED_DATE` + the response column. Securities without events come back as one empty placeholder row, which ingest drops and counts.
 - €STR was negative from October 2019 to mid-2022: rates are exempt from the positivity rule.
+- €STR starts 2019-10-01, so the 2015–2019 window has no risk-free rate (a `series_starts_late` warning). An EONIA proxy for pre-€STR dates is a methodology decision for PK.
+- HICP observations are dated at month end.
+- BQuant runs pandas 1.5.3 and pyarrow 24.0.0: the downloader works there. The PC-side floor stays pandas 2.2.
 - `reference__crncy` can carry a "Partial Errors" column: now surfaced per id.
 
 ## Still to verify
 - The tickers in `config/bquant/test-universe.yaml` (ISIN and currency checks will catch a wrong listing).
 - The `ca_adj` value `RAW`: the catalogue lists the parameter, not its allowed values. It is passed to prices and to `dividends()` (whose default is `FULL`), so dividend amounts are not split-adjusted against raw prices.
-- That HICP observations are dated at period end (otherwise they are excluded from strict runs and flagged).
+- That `ca_adj=RAW` is accepted by `dividends()` (it was added after the first bundle).
 - The column layout of `dividends()` and `stock_splits()` responses: an unmatched layout with rows is a critical `schema` issue, never a guess.
 - That `.df()` responses carry `ID` / `DATE` / `CURRENCY` columns as assumed; a mismatch is a critical `schema` issue.
 - Which pandas / pyarrow / PyYAML versions BQuant has (the notebook checks and stops without installing anything).

@@ -32,6 +32,7 @@ class Thresholds:
     peer_window_days: int = 1  # a peer's move on the same day, or one day either side
     peer_min_ratio: float = 0.5  # the peer moved the same way by at least half as much
     tr_unexplained_distribution: float = 0.002  # 20bp in one day with no dividend on record
+    late_start_days: int = 45  # monthly series first print can lag the start by a month
     max_examples: int = 5
 
     def as_json(self) -> dict[str, Any]:
@@ -49,6 +50,7 @@ def run_rules(bundle: Bundle, canon: Canonical, th: Thresholds) -> list[Issue]:
     out += _bad_values(px, [i for i, s in spec.items() if s.get("role") in SIGNED_ROLES])
     out += _identity(spec, canon.reference, px)
     out += _missing_series(spec, px)
+    out += _late_start(spec, px, bundle.manifest["spec"]["start"], th)
     last = px[px["field"] == "px_last"]
     events = _event_dates(canon)
     market = {
@@ -197,6 +199,27 @@ def _missing_series(spec: dict[str, Any], px: pd.DataFrame) -> list[Issue]:
         for sid in spec
         if sid not in have
     ]
+
+
+def _late_start(spec: dict[str, Any], px: pd.DataFrame, start: str, th: Thresholds) -> list[Issue]:
+    """A series that begins well after the spec start leaves the early window uncovered."""
+    out: list[Issue] = []
+    first = px[px["field"] == "px_last"].groupby("id")["value_date"].min()
+    limit = pd.Timestamp(start) + pd.Timedelta(days=th.late_start_days)
+    for sid, d in first.items():
+        role = spec.get(str(sid), {}).get("role")
+        if pd.Timestamp(d) > limit:
+            out.append(
+                Issue(
+                    "series_starts_late",
+                    Severity.WARNING,
+                    f"{role} series starts {pd.Timestamp(d).date()}, after the spec start "
+                    f"{start}: the earlier window has no data (needs a proxy or a later start)",
+                    id=str(sid),
+                    value_date=str(pd.Timestamp(d).date()),
+                )
+            )
+    return out
 
 
 def _event_dates(canon: Canonical) -> dict[str, list[pd.Timestamp]]:
