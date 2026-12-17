@@ -1,0 +1,83 @@
+"""Block registry: index -> US ETF -> UCITS layers per asset-class block (Phase 2 §2.1)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+GROUPS = ("equity", "fixed_income", "real_assets")
+
+
+@dataclass(frozen=True)
+class Layer:
+    id: str
+    label: str = ""
+
+
+@dataclass(frozen=True)
+class Candidate:
+    isin: str
+    listing: str | None
+    label: str = ""
+
+
+@dataclass(frozen=True)
+class Block:
+    id: str
+    group: str
+    label: str
+    index: Layer | None
+    us_etf: Layer | None
+    ucits: tuple[Candidate, ...]
+    optional: bool = False
+    hedged_to: str | None = None
+    extra: dict[str, Any] = field(default_factory=dict)
+
+
+def _layer(d: dict[str, Any] | None) -> Layer | None:
+    return None if not d else Layer(id=str(d["id"]), label=str(d.get("label", "")))
+
+
+def load_blocks(path: Path) -> list[Block]:
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    blocks: list[Block] = []
+    seen: set[str] = set()
+    isins: dict[str, str] = {}
+    for b in raw.get("blocks") or []:
+        bid = str(b["id"])
+        if bid in seen:
+            raise ValueError(f"duplicate block id {bid}")
+        seen.add(bid)
+        if b.get("group") not in GROUPS:
+            raise ValueError(f"block {bid}: group must be one of {GROUPS}")
+        cands = []
+        for c in b.get("ucits") or []:
+            isin = str(c["isin"])
+            if len(isin) != 12 or not isin[:2].isalpha():
+                raise ValueError(f"block {bid}: malformed ISIN {isin!r}")
+            if isin in isins:
+                raise ValueError(f"ISIN {isin} in both {isins[isin]} and {bid}")
+            isins[isin] = bid
+            cands.append(Candidate(isin, c.get("listing"), str(c.get("label", ""))))
+        if not cands:
+            raise ValueError(f"block {bid} has no UCITS candidates")
+        if b.get("index") is None and b.get("us_etf") is None:
+            raise ValueError(f"block {bid} needs an index or a US ETF for history")
+        known = {"id", "group", "label", "index", "us_etf", "ucits", "optional", "hedged_to"}
+        blocks.append(
+            Block(
+                id=bid,
+                group=str(b["group"]),
+                label=str(b.get("label", "")),
+                index=_layer(b.get("index")),
+                us_etf=_layer(b.get("us_etf")),
+                ucits=tuple(cands),
+                optional=bool(b.get("optional", False)),
+                hedged_to=b.get("hedged_to"),
+                extra={k: v for k, v in b.items() if k not in known},
+            )
+        )
+    return blocks
