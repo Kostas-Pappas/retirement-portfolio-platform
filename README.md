@@ -2,7 +2,7 @@
 
 A private research platform for building, backtesting, optimising and stress-testing a EUR retirement portfolio. It compares an 80% ETF / 20% conviction-stock portfolio against a 100% ETF control, for a Greek tax resident investing through IBKR.
 
-**Status:** Phase 5, step 5.2 (BQuant downloader, bundle format, validation and ingestion). See `docs/step-5.2.md`.
+**Status:** Phase 5, step 5.3 (minimal ledger and the first hard gate). See `docs/step-5.3.md`; data pulls are in `docs/step-5.2.md`.
 The controlling specification is the frozen baseline `2026-12-09-v1.0.1`, kept in the project files rather than in this repository.
 
 ## Setup (any PC: no database service, no Docker)
@@ -33,6 +33,13 @@ Use `rpp snapshot <root>`, then `rpp restore <archive> <empty-folder>`. Never co
 1. In BQuant, paste `notebooks/bquant_download.py` into one notebook cell, set `REPO_DIR`, and run it. It writes `bq-<time>-<id>.zip`.
 2. Download that zip, then run `uv run rpp ingest ./workspace bq-<time>-<id>.zip`.
 3. Read the data-quality report it prints. A critical issue rejects the bundle; nothing from it becomes readable data.
+
+## The step 5.3 gate (run on the target PC)
+```bash
+uv sync --locked
+uv run rpp gate53 C:\rpp-gate53     # any new, empty folder
+```
+It prints PASS or FAIL for the six checks of architecture §11 and writes `gate53_report.md` in that folder.
 
 ## Development
 ```bash

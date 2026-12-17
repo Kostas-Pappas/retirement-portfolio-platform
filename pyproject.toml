@@ -14,6 +14,7 @@ dependencies = [
     "pandas>=2.2,<3.1",  # pandas 3.1 requires numpy 2; the BQuant floor is numpy 1.26 (A3-13)
     "pyarrow>=14,<26",  # pyarrow 26 requires numpy 2; the BQuant floor is numpy 1.26 (A3-13)
     "duckdb>=1.0",
+    "openpyxl>=3.1",  # reads the step 5.3 golden spreadsheet; Excel export later
 ]
 
 [dependency-groups]
@@ -50,7 +51,7 @@ mypy_path = "src"
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["alembic.*", "pandas.*", "pyarrow.*"]  # pandas-stubs differ across the 1.26/2.x floor
+module = ["alembic.*", "pandas.*", "pyarrow.*", "openpyxl.*"]  # pandas-stubs differ across the 1.26/2.x floor
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

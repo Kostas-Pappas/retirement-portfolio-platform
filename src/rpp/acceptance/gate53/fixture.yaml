@@ -1,0 +1,47 @@
+# Step 5.3 acceptance fixture (Phase 4 specification §3.1, architecture §11).
+# Synthetic, clearly-fake instruments; closes in market.csv (tools/make_gate53_market.py).
+# Trades execute at the day's close. The independent spreadsheet is ledger_fixture.xlsx.
+# FXS has no close on the US holidays 2025-01-20 and 2025-02-17 (Xetra is open): the ledger
+# values it at its last close on those days.
+start: 2025-01-02
+end: 2025-04-04
+cost_schedule: ibkr.yaml          # copy of config/costs/ibkr.yaml at fixture creation
+instruments:
+  - {id: "FXW GY Equity", currency: EUR, market: EU, role: etf_listing, isin: IE000FIXW001,
+     label: "World equity UCITS ETF on Xetra (fixture)"}
+  - {id: "FXB GY Equity", currency: EUR, market: EU, role: etf_listing, isin: IE000FIXB002,
+     label: "Second UCITS ETF on Xetra, replaces the stock sleeve in P0 (fixture)"}
+  - {id: "FXS US Equity", currency: USD, market: US, role: stock, isin: US000FIXS003,
+     withholding_rate: 0.15, label: "US stock (fixture); 15% US source withholding"}
+fx: "EURUSD Curncy"
+dividends:
+  - {id: "FXS US Equity", ex_date: 2025-02-07, pay_date: 2025-02-21, declared_date: 2025-01-24,
+     amount: 0.80, currency: USD, type: Regular Cash}
+splits:
+  - {id: "FXS US Equity", effective_date: 2025-02-18, announced_date: 2025-01-31, ratio: 2.0}
+# Injected only in the point-in-time check: declared (and so known) after its ex and pay dates.
+late_dividends:
+  - {id: "FXS US Equity", ex_date: 2025-03-10, pay_date: 2025-03-14, declared_date: 2025-03-24,
+     amount: 0.25, currency: USD, type: Special Cash}
+portfolios:
+  P8020:
+    label: "Fixed 80/20 test portfolio (ETF book + US stock sleeve)"
+    orders:
+      - {date: 2025-01-02, contribution: {currency: EUR, amount: 100000.00}}
+      - {date: 2025-01-03, trade: {id: "FXW GY Equity", units: 390, price: 100.35}}
+      - {date: 2025-01-03, fx: {eur_amount: 20000.00}}
+      - {date: 2025-01-06, trade: {id: "FXW GY Equity", units: 400, price: 100.68}}
+      - {date: 2025-01-06, trade: {id: "FXS US Equity", units: 100, price: 201.71}}
+      - {date: 2025-02-14, contribution: {currency: EUR, amount: 1000.00}}
+      - {date: 2025-02-14, trade: {id: "FXW GY Equity", units: 9, price: 101.43}}
+      - {date: 2025-03-31, trade: {id: "FXW GY Equity", units: -500, price: 102.85}}
+  P0:
+    label: "P0 control: the same ETF book, second ETF instead of the stock sleeve"
+    orders:
+      - {date: 2025-01-02, contribution: {currency: EUR, amount: 100000.00}}
+      - {date: 2025-01-03, trade: {id: "FXW GY Equity", units: 390, price: 100.35}}
+      - {date: 2025-01-03, trade: {id: "FXB GY Equity", units: 390, price: 50.40}}
+      - {date: 2025-01-06, trade: {id: "FXW GY Equity", units: 400, price: 100.68}}
+      - {date: 2025-02-14, contribution: {currency: EUR, amount: 1000.00}}
+      - {date: 2025-02-14, trade: {id: "FXW GY Equity", units: 9, price: 101.43}}
+      - {date: 2025-03-31, trade: {id: "FXW GY Equity", units: -500, price: 102.85}}

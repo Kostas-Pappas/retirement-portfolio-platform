@@ -18,7 +18,7 @@ from rpp.data.ingest.normalize import UNKNOWN, Canonical
 from rpp.data.validate.issues import Issue, Severity
 
 POSITIVE_FIELDS = ("px_last", "px_bid", "px_ask", "tot_return_index_gross_dvds")
-DAILY_ROLES = ("etf_listing", "index", "fx")  # rates can sit flat; macro is monthly
+DAILY_ROLES = ("etf_listing", "stock", "index", "fx")  # rates can sit flat; macro is monthly
 SIGNED_ROLES = ("rate",)  # rates can be negative (EUR STR 2019-2022): only finiteness is checked
 MARKET_ROLES = ("etf_listing", "index")  # peers that explain market-wide moves
 
