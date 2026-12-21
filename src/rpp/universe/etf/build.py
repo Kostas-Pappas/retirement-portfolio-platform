@@ -84,7 +84,7 @@ class UniverseData:
     def series(self, sid: str, fld: str) -> pd.Series:
         g = self._px.get((sid, fld))
         if g is None:
-            return pd.Series(dtype=float)
+            return pd.Series(dtype=float, index=pd.DatetimeIndex([], name="value_date"))
         s = g.set_index("value_date")["value"].astype(float).sort_index()
         return s[~s.index.duplicated(keep="last")]
 
