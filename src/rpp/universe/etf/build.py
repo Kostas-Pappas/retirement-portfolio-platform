@@ -17,24 +17,48 @@ Conventions (each is an assumption written down, not a guess hidden in code):
   candidate: all are EU-listed products sold to retail investors, which need a PRIIPs KID (no
   Bloomberg field for it was checked); PK to confirm per fund.
 * ``withholding_drag`` is not modelled yet (left missing, so it ranks no fund above another).
+
+Block history (:func:`block_history`), the longest EUR total-return series for a block:
+
+* Layers: the chosen UCITS fund's ``tot_return_index_gross_dvds`` in EUR, then the US ETF's, then
+  the index's ``px_last`` in EUR. A fund whose quote currency changed (SXR8 was quoted in USD in
+  2010) is used only from its latest currency: earlier rows are dropped, the lower layer covers
+  them. A money-market block whose index is a rate uses the EUR cash index instead (EONIA to
+  2019-09-30, EUR STR after, ACT/360, decision D5-02).
+* A hedged block whose index is not hedged uses the index in its own currency: an ASSUMPTION
+  that leaves out the hedge carry (the interest-rate difference), which the tracking adjustment
+  then estimates from the first years of the UCITS fund.
+* Each proxy layer gets a tracking adjustment that makes it match the UCITS fund over the first
+  three years both exist (:func:`estimate_tracking`); none when they share under six months.
+* A fund layer is used only from when it trades regularly: from the end of its last gap of more
+  than ``MAX_GAP_DAYS`` calendar days (early UCITS listings often went weeks without a price,
+  which would turn into one coarse multi-week return). The lower layer covers the time before.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 import pandas as pd
 
+from rpp.data.pit.cash import compound_act360
+from rpp.data.pit.cash import splice as cash_splice
 from rpp.universe.etf.overlap import overlap_matrix
 from rpp.universe.etf.registry import Block
 from rpp.universe.etf.scoring import Scorer, tracking_difference
+from rpp.universe.etf.spec import CASH_RATE
+from rpp.universe.proxies.splice import Adjustment, estimate_tracking, joins, splice
 
 FX_ID = "EURUSD Curncy"
 TD_YEARS = 3.0
 SPREAD_DAYS = 252
 # Holding lines that are securities (not cash, FX forwards, futures or other funds' share lines).
 SECURITY_SUFFIXES = (" Equity", " Corp", " Govt")
+RATE_INDICES = ("ESTRON Index", "EONIA Index")
+TR_FIELD = "tot_return_index_gross_dvds"
+MAX_GAP_DAYS = 10  # longest regular closure is ~5 calendar days (Easter, Christmas)
 
 
 @dataclass
@@ -73,6 +97,29 @@ class UniverseData:
                 return str(c.iloc[-1])
         return self.ref(sid, "crncy")
 
+    def fund_tr_eur(self, sid: str) -> tuple[pd.Series, str]:
+        """A fund's TR index in EUR from its latest quote currency on (see the module notes)."""
+        tr = self.series(sid, TR_FIELD)
+        g = self._px.get((sid, "px_last"))
+        note = ""
+        ccy = self.currency(sid, "px_last")
+        if g is not None and "currency" in g and not tr.empty:
+            c = g.set_index("value_date")["currency"].dropna().sort_index()
+            older = c[c != ccy]
+            if len(older):
+                cut = older.index.max()
+                tr = tr[tr.index > cut]
+                note = f"{sid}: rows to {cut.date()} quoted in {older.iloc[-1]} dropped"
+        eur = self.in_eur(tr, ccy)
+        if eur is None:
+            return pd.Series(dtype=float), f"{sid}: currency {ccy} not convertible"
+        return eur, note
+
+    def cash_index(self, cash_rate: dict[str, Any] | None = None) -> pd.Series:
+        """EUR cash growth index from the configured rate splice (decision D5-02)."""
+        fix = cash_splice(self.prices, cash_rate or CASH_RATE).dropna(subset=["rate"])
+        return compound_act360(fix) if len(fix) else pd.Series(dtype=float)
+
     def in_eur(self, s: pd.Series, ccy: str | None) -> pd.Series | None:
         if s.empty or ccy == "EUR":
             return s
@@ -90,8 +137,7 @@ def candidate_metrics(blocks: list[Block], data: UniverseData, as_of: pd.Timesta
         idx_eur = None
         idx_note = ""
         if b.index:
-            role_rate = b.index.id in ("ESTRON Index", "EONIA Index")
-            if role_rate:
+            if b.index.id in RATE_INDICES:
                 idx_note = "index is a rate: no tracking difference"
             elif b.hedged_to:
                 idx_note = "hedged block, unhedged index: no tracking difference"
@@ -147,6 +193,97 @@ def candidate_metrics(blocks: list[Block], data: UniverseData, as_of: pd.Timesta
                 }
             )
     return pd.DataFrame(rows)
+
+
+@dataclass
+class BlockHistory:
+    """A block's spliced EUR total-return history and how it was built."""
+
+    block: str
+    listing: str | None
+    series: pd.DataFrame  # date -> ret, layer, level (see rpp.universe.proxies.splice)
+    adjustments: dict[str, float]  # layer -> annual drag applied
+    joins: pd.DataFrame
+    notes: list[str] = field(default_factory=list)
+
+
+def block_history(
+    block: Block,
+    data: UniverseData,
+    as_of: pd.Timestamp,
+    listing: str | None = None,
+    cash_rate: dict[str, Any] | None = None,
+) -> BlockHistory:
+    """Index -> US ETF -> UCITS EUR total-return history of one block, up to ``as_of``.
+
+    ``listing`` picks the UCITS fund (default: the block's first candidate)."""
+    notes: list[str] = []
+    if listing is None and block.ucits:
+        listing = block.ucits[0].listing
+    levels: dict[str, pd.Series] = {}
+    if listing:
+        s, n = data.fund_tr_eur(listing)
+        notes += [n] if n else []
+        if len(s):
+            levels["ucits"] = s
+    if block.us_etf:
+        s, n = data.fund_tr_eur(block.us_etf.id)
+        notes += [n] if n else []
+        if len(s):
+            levels["us_etf"] = s
+    if block.index:
+        if block.index.id in RATE_INDICES:
+            s = data.cash_index(cash_rate)
+            notes.append("index layer = EUR cash index (EONIA to 2019-09-30, then EUR STR)")
+        else:
+            ix = data.series(block.index.id, "px_last")
+            ccy = block.index.currency or data.currency(block.index.id, "px_last")
+            if block.hedged_to:
+                notes.append(f"hedged block: index used in {ccy}, hedge carry not modelled")
+                conv: pd.Series | None = ix
+            else:
+                conv = data.in_eur(ix, ccy)
+            if conv is None:
+                notes.append(f"index currency {ccy} not convertible: index layer left out")
+                s = pd.Series(dtype=float)
+            else:
+                s = conv
+        if len(s):
+            levels["index"] = s
+    levels = {k: v[v.index <= as_of] for k, v in levels.items()}
+    for name in ("ucits", "us_etf"):
+        if name in levels:
+            levels[name], cut = regular_from(levels[name])
+            if cut is not None:
+                notes.append(f"{name}: used from {cut.date()}, after its last price gap")
+    levels = {k: v for k, v in levels.items() if len(v.dropna())}
+    if not levels:
+        raise ValueError(f"{block.id}: no data for any layer")
+    adj: dict[str, Adjustment] = {}
+    applied: dict[str, float] = {}
+    for name in ("us_etf", "index"):
+        if name in levels and "ucits" in levels:
+            t = estimate_tracking(levels[name], levels["ucits"])
+            if np.isnan(t):
+                notes.append(f"{name}: under 6 months shared with the UCITS fund, no adjustment")
+                t = 0.0
+            adj[name] = Adjustment(tracking=t)
+            applied[name] = t
+    out = splice(levels, adj)
+    return BlockHistory(block.id, listing, out, applied, joins(out), notes)
+
+
+def regular_from(
+    s: pd.Series, max_gap_days: int = MAX_GAP_DAYS
+) -> tuple[pd.Series, pd.Timestamp | None]:
+    """``s`` from the end of its last gap of more than ``max_gap_days`` calendar days."""
+    s = s.dropna()
+    gaps = s.index.to_series().diff().dt.days
+    late = gaps[gaps > max_gap_days]
+    if late.empty:
+        return s, None
+    cut = pd.Timestamp(late.index[-1])
+    return s[s.index >= cut], cut
 
 
 def score_candidates(
