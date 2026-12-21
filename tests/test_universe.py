@@ -166,3 +166,35 @@ def test_splice_refuses_gaps_and_bad_inputs() -> None:
         splice({"ucits": ucits}, {"ucits": Adjustment(tracking=0.1)})
     with pytest.raises(ValueError, match="unknown layers"):
         splice({"etf": ucits})
+
+
+def test_etf_universe_spec_is_generated_from_the_block_list() -> None:
+    import importlib.util
+    from datetime import date
+
+    from rpp.data.bquant.downloader import DownloadSpec, build_queries
+    from rpp.universe.etf.registry import load_blocks
+    from rpp.universe.etf.spec import universe_spec, universe_spec_text, year_ends
+
+    root = Path(__file__).resolve().parents[1]
+    tool = importlib.util.spec_from_file_location("mk", root / "tools/make_etf_universe_spec.py")
+    assert tool and tool.loader
+    mk = importlib.util.module_from_spec(tool)
+    tool.loader.exec_module(mk)
+    blocks = load_blocks(root / "config/universe/etf-blocks.yaml")
+    spec = universe_spec(
+        blocks,
+        name="etf-universe",
+        start=date(2005, 1, 1),
+        holdings_dates=year_ends(date(2015, 1, 1), date(2025, 12, 31)),
+    )
+    committed = (root / "config/bquant/etf-universe.yaml").read_text(encoding="utf-8")
+    assert universe_spec_text(spec, mk.HEADER) == committed, "rerun tools/make_etf_universe_spec.py"
+    ds = DownloadSpec.from_yaml_text(committed)
+    by_id = {s["id"]: s for s in ds.securities}
+    for b in blocks:
+        for c in b.ucits:
+            assert by_id[c.listing or ""]["expected_isin"] == c.isin
+    assert by_id["ESTRON Index"]["role"] == "rate"  # common cash role wins over the proxy role
+    assert ds.holdings and len(ds.holdings["funds"]) == sum(len(b.ucits) for b in blocks)
+    assert all(len(q["ids"]) <= 10 for q in build_queries(ds))
