@@ -102,6 +102,7 @@ class FakeBql:
     fail: set[str] = field(default_factory=set)
     isin: str = "IE00B4L5Y983"
     queries: list[str] = field(default_factory=list)
+    no_holdings: set[str] = field(default_factory=set)  # snapshot dates with no response
 
     def execute(self, query: str) -> list[Item]:
         self.queries.append(query)
@@ -109,6 +110,8 @@ class FakeBql:
         if h:
             if "holdings" in self.fail:
                 raise RuntimeError("simulated BQL error for holdings")
+            if h.group(2) in self.no_holdings:  # Bloomberg answers with no response item
+                return []
             df = holdings_rows(h.group(1), h.group(2))
             if self.tweak is not None:
                 df = self.tweak("holdings", df)
@@ -159,10 +162,14 @@ class FakeBql:
         return pd.concat(rows)
 
     def _series(self, item: str, sid: str, k: int, dates: pd.DatetimeIndex) -> pd.DataFrame:
-        rng = np.random.default_rng(self.seed + 17 * k + len(sid))
-        n = len(dates)
+        # One fixed path per security from 2000, sliced to the request: a split (chunked)
+        # download sees the same market as a single query.
+        monthly = dates.freqstr == "ME"
+        full = pd.date_range("2000-01-03", dates.max(), freq="ME" if monthly else "B")
+        rng = np.random.default_rng(self.seed + sum(map(ord, sid)))
+        n = len(full)
         if sid == "ESTRON Index":
-            base = 3.0 + np.cumsum(rng.normal(0, 0.01, n))
+            base = 3.0 + 0.2 * np.sin(np.arange(n) / 50.0)
         elif sid == "CPTFEMU Index":
             base = 120 * np.cumprod(1 + rng.normal(0.002, 0.001, n))
         else:
@@ -175,17 +182,21 @@ class FakeBql:
         elif item == "px_volume":
             values = rng.integers(1_000, 100_000, n).astype(float)
         elif item == "tot_return_index_gross_dvds":
-            values = base / base[0] * 100  # accumulating fund: TR moves with price
+            # Like Bloomberg: the TR index restarts at the price on the request's first day.
+            tr = base * np.exp(0.00005 * np.arange(n))
+            first = full.get_indexer([dates[0]])[0]
+            values = tr / tr[first] * base[first]
         elif item == "fund_total_assets":
             values = np.full(n, 70_000.0)
         elif item == "eco_release_dt":
             return pd.DataFrame(
                 {"DATE": dates, item: (dates + pd.Timedelta(days=17)).strftime("%Y-%m-%d")},
-                index=pd.Index([sid] * n, name="ID"),
+                index=pd.Index([sid] * len(dates), name="ID"),
             )
         else:
             values = base
+        sl = full.get_indexer(dates)
         return pd.DataFrame(
-            {"DATE": dates, "CURRENCY": CCY[sid], item: values},
-            index=pd.Index([sid] * n, name="ID"),
+            {"DATE": dates, "CURRENCY": CCY[sid], item: np.asarray(values)[sl]},
+            index=pd.Index([sid] * len(dates), name="ID"),
         )

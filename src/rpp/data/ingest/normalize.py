@@ -158,6 +158,16 @@ def normalize(
     dropped: dict[str, int] = {}
 
     for q in bundle.queries:
+        if q.status != "ok" and q.dataset == "holdings" and _no_data(q.error):
+            issues.append(
+                Issue(
+                    rule="holdings_unavailable",
+                    severity=Severity.INFO,
+                    message=f"{q.query_id}: Bloomberg has no holdings for this fund and date",
+                    id=q.ids[0] if q.ids else None,
+                )
+            )
+            continue
         if q.status != "ok":
             issues.append(
                 Issue(
@@ -260,10 +270,12 @@ def normalize(
                     "currency": df.loc[keep, ccy_col].map(_to_text) if ccy_col else None,
                     "available_at": avail,
                     "available_at_source": source,
+                    "_part": q.query_id,
                 }
             )
         )
 
+    px_parts = _chain_rebased(px_parts, issues)
     prices = _concat(px_parts, PRICE_COLUMNS)
     macro_release = _concat(rel_parts, MACRO_RELEASE_COLUMNS)
     _apply_release_dates(prices, macro_release, rules)
@@ -360,6 +372,61 @@ def _events(
     out["available_at"] = avail.where(~use_fb, fallback).to_numpy()
     out["available_at_source"] = source.where(~use_fb, f"rule:{anchor}").to_numpy()
     return out
+
+
+# Items Bloomberg rebases at the start of each request: tot_return_index_gross_dvds starts at the
+# day's price (real bundle 2026-12-21: -18% "jumps" for IVV on 2015-01-02 and 2025-01-02, the first
+# days of the 2nd and 3rd 10-year windows). Their windows overlap (downloader 1.2) and are chained.
+REBASED_FIELDS = frozenset({"tot_return_index_gross_dvds"})
+
+
+def _no_data(error: str | None) -> bool:
+    # downloader 1.2 message, and 1.1's for the same case (real bundle 2026-12-21)
+    e = error or ""
+    return "0 response items" in e or "expected 1 response item, got 0" in e
+
+
+def _chain_rebased(parts: list[pd.DataFrame], issues: list[Issue]) -> list[pd.DataFrame]:
+    """Chain the date windows of rebased fields into one level series per id.
+
+    Windows are taken in date order. Each later window is scaled so that its value on the last
+    day it shares with the chain so far (both values present) equals the chain's value, then only
+    its later days are appended. A window with no shared day cannot be chained: its rows are
+    dropped with a warning rather than kept at a wrong level.
+    """
+    keep = [p.drop(columns="_part") for p in parts if not p["field"].isin(REBASED_FIELDS).any()]
+    reb = [p for p in parts if p["field"].isin(REBASED_FIELDS).any()]
+    if not reb:
+        return keep
+    allr = pd.concat(reb, ignore_index=True)
+    for (sid, fld), g in allr.groupby(["id", "field"], sort=True):
+        windows = sorted(
+            (w.sort_values("value_date") for _, w in g.groupby("_part")),
+            key=lambda w: w["value_date"].min(),
+        )
+        chain = windows[0]
+        for w in windows[1:]:
+            common = chain.merge(w, on="value_date", suffixes=("_c", "_w"))
+            common = common[common["value_c"].notna() & common["value_w"].notna()]
+            common = common[common["value_w"] != 0]
+            if common.empty:
+                lo, hi = w["value_date"].min().date(), w["value_date"].max().date()
+                issues.append(
+                    Issue(
+                        "chain_gap",
+                        Severity.WARNING,
+                        f"{fld}: window {lo}..{hi} shares no day with the earlier data, so it "
+                        "cannot be chained; its rows are dropped",
+                        id=str(sid),
+                        count=len(w),
+                    )
+                )
+                continue
+            last = common.iloc[-1]
+            w = w.assign(value=w["value"] * (last["value_c"] / last["value_w"]))
+            chain = pd.concat([chain, w[w["value_date"] > chain["value_date"].max()]])
+        keep.append(chain.drop(columns="_part"))
+    return keep
 
 
 def _holdings(

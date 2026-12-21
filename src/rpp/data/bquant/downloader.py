@@ -34,11 +34,13 @@ from typing import Any, Protocol
 
 from rpp.data.bundle import FORMAT, FORMAT_VERSION, MANIFEST_NAME, RAW_DIR, sha256_file
 
-DOWNLOADER_VERSION = "1.1.0"
+DOWNLOADER_VERSION = "1.2.0"
 # BQL refuses very long daily series ("BQLLargeQueryError": ~30 years of one id fails, 12 years of
 # 9 ids works; 2026-12-21). Long ranges are split into windows and big id lists into batches.
 DEFAULT_MAX_YEARS = 10
 DEFAULT_MAX_IDS = 25
+NO_DATA = "no data returned (0 response items)"
+CHAIN_OVERLAP_DAYS = 14  # covers any holiday run, so two windows share at least one trading day
 ROLES = ("etf_listing", "stock", "index", "fx", "rate", "macro")
 # What a series is for. Only one purpose may deflate real returns (decision D5-01).
 PURPOSES = ("real_return_deflator", "linker_indexation", "cash_base")
@@ -63,6 +65,10 @@ class FieldPlan:
     template: str  # BQL item expression; {start} / {end} / {ca_adj} are filled in
     roles: tuple[str, ...]
     required: bool
+    # Days each date window repeats from the previous one. Needed for items Bloomberg rebases at
+    # the start of every request (tot_return_index_gross_dvds starts at the price on the first
+    # day of the range: real bundle 2026-12-21), so ingest can chain the windows on a common day.
+    overlap_days: int = 0
 
 
 _ALL = ROLES
@@ -113,6 +119,7 @@ FIELD_PLAN: tuple[FieldPlan, ...] = (
         "tot_return_index_gross_dvds(" + _RANGE + ",fill=NA)",
         ("etf_listing",),
         False,
+        overlap_days=CHAIN_OVERLAP_DAYS,
     ),
     FieldPlan(
         "aum",
@@ -295,19 +302,28 @@ def quarter_ends(start: date, end: date) -> list[date]:
             y, q = y + 1, 0
 
 
-def date_windows(start: date, end: date, max_years: int) -> list[tuple[date, date]]:
-    """Split [start, end] into consecutive, non-overlapping windows of at most ``max_years``."""
+def date_windows(
+    start: date, end: date, max_years: int, overlap_days: int = 0
+) -> list[tuple[date, date]]:
+    """Split [start, end] into consecutive windows of at most ``max_years``.
+
+    Without overlap the windows tile the range exactly. With ``overlap_days`` each later window
+    also repeats the last ``overlap_days`` days of the one before it.
+    """
     out: list[tuple[date, date]] = []
     lo = start
-    while lo <= end:
+    while True:
         try:
             nxt = lo.replace(year=lo.year + max_years)
         except ValueError:  # 29 February
             nxt = lo.replace(year=lo.year + max_years, day=28) + timedelta(days=1)
         hi = min(end, nxt - timedelta(days=1))
         out.append((lo, hi))
+        if hi >= end:
+            return out
         lo = hi + timedelta(days=1)
-    return out
+        if overlap_days:
+            lo = max(out[-1][0] + timedelta(days=1), lo - timedelta(days=overlap_days))
 
 
 def _as_date(v: Any) -> date:
@@ -323,8 +339,9 @@ def build_queries(spec: DownloadSpec) -> list[dict[str, Any]]:
 
     Time series are split into date windows of at most ``max_years_per_query`` and id batches of
     at most ``max_ids_per_query``. A plan that needs one query keeps the plain id
-    ``<dataset>__<field>``; otherwise the parts are ``<dataset>__<field>__NNN``. Windows do not
-    overlap, so the parts never return the same row twice.
+    ``<dataset>__<field>``; otherwise the parts are ``<dataset>__<field>__NNN``. Windows tile the
+    range, except for items with ``overlap_days`` (rebased per request), whose windows repeat a few
+    days so that ingest can chain them.
     """
     out: list[dict[str, Any]] = []
     for fp in FIELD_PLAN:
@@ -332,7 +349,7 @@ def build_queries(spec: DownloadSpec) -> list[dict[str, Any]]:
         if not ids:
             continue
         windows = (
-            date_windows(spec.start, spec.end, spec.max_years_per_query)
+            date_windows(spec.start, spec.end, spec.max_years_per_query, fp.overlap_days)
             if "{start}" in fp.template
             else [(spec.start, spec.end)]
         )
@@ -419,6 +436,9 @@ def run_download(
         rec["error"] = None
         try:
             resp = list(bq.execute(q["bql"]))
+            if len(resp) == 0:
+                # Seen for holdings of swap-based funds, ETCs and dates before a fund reported.
+                raise RuntimeError(NO_DATA)
             if len(resp) != 1:
                 raise RuntimeError(f"expected 1 response item, got {len(resp)}")
             df = _parquet_safe(resp[0].df())
