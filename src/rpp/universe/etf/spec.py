@@ -91,6 +91,9 @@ def universe_spec(
             add({"id": c.listing, "role": "etf_listing", "block": b.id, "layer": "ucits",
                  "expected_isin": c.isin}, b.id)  # fmt: skip
             funds.append(c.listing)
+            if c.benchmark:
+                add({"id": c.benchmark, "role": "index", "block": b.id, "layer": "fund_benchmark",
+                     "required": False}, b.id)  # fmt: skip
     spec: dict[str, Any] = {
         "name": name,
         "start": start.isoformat(),

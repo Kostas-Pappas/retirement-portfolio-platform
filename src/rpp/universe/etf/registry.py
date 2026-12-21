@@ -23,6 +23,9 @@ class Candidate:
     isin: str
     listing: str | None
     label: str = ""
+    # The fund's own benchmark when it is not the block index (DBXN tracks iBoxx QW1A, the block
+    # index is Bloomberg's): the history is rebuilt from it (decision D5-05).
+    benchmark: str | None = None
 
 
 @dataclass(frozen=True)
@@ -65,7 +68,8 @@ def load_blocks(path: Path) -> list[Block]:
             if isin in isins:
                 raise ValueError(f"ISIN {isin} in both {isins[isin]} and {bid}")
             isins[isin] = bid
-            cands.append(Candidate(isin, c.get("listing"), str(c.get("label", ""))))
+            bmk = str(c["benchmark"]) if c.get("benchmark") else None
+            cands.append(Candidate(isin, c.get("listing"), str(c.get("label", "")), bmk))
         if not cands:
             raise ValueError(f"block {bid} has no UCITS candidates")
         if b.get("index") is None and b.get("us_etf") is None:
