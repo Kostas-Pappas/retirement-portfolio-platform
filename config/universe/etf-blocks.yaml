@@ -1,7 +1,8 @@
-# ETF building blocks (Phase 2 §2.1-2.2, M2-03). DRAFT 2026-12-17, NOT YET VERIFIED.
-# Every ticker and ISIN below is Claude's draft from public knowledge. It is checked once in
-# BQuant with notebooks/bquant_check_universe.py (name, ISIN, currency, AUM, TER, inception);
-# anything that fails is corrected here before the first 5.4a download.
+# ETF building blocks (Phase 2 §2.1-2.2, M2-03). Drafted 2026-12-17, VERIFIED IN BQUANT 2026-12-21.
+# Checks 1-3 (bquant_check_universe*.py) confirmed for every id: Bloomberg name, ISIN (UCITS),
+# currency, TER, AUM, inception, fund benchmark and monthly px_last history. Lines still marked
+# OPEN below are known gaps, not guesses.
+# BQL limit seen: a ~30-year DAILY px_last for one id fails with BQLLargeQueryError; monthly works.
 #
 # Layers per block: index (economic exposure, longest history) -> us_etf (long-history proxy,
 # B-02) -> ucits (implementation candidates). The backtest uses the best layer available each day.
@@ -33,7 +34,7 @@ blocks:
     index: {id: "MSDEE15N Index", label: "MSCI Europe Net TR EUR"}
     us_etf: {id: "IEUR US Equity", label: "iShares Core MSCI Europe ETF"}
     ucits:
-      - {isin: IE00B4K48X80, listing: null, label: "iShares Core MSCI Europe (Acc)"}
+      - {isin: IE00B4K48X80, listing: "EUNK GY Equity", label: "iShares Core MSCI Europe (Acc)"}
       - {isin: LU0274209237, listing: "XMEU GY Equity", label: "Xtrackers MSCI Europe 1C"}
   - id: EQ_EUROZONE
     group: equity
@@ -42,14 +43,15 @@ blocks:
     index: {id: "MSDEEMUN Index", label: "MSCI EMU Net TR EUR"}
     us_etf: {id: "EZU US Equity", label: "iShares MSCI Eurozone ETF"}
     ucits:
-      - {isin: IE00B53QG562, listing: "SXRV GY Equity", label: "iShares Core MSCI EMU (Acc)"}
+      - {isin: IE00B53QG562, listing: "SXR7 GY Equity", label: "iShares Core MSCI EMU (Acc)"}
   - id: EQ_JAPAN
     group: equity
     label: "Japan"
     index: {id: "NDDUJN Index", label: "MSCI Japan Net TR USD"}
     us_etf: {id: "EWJ US Equity", label: "iShares MSCI Japan ETF"}
     ucits:
-      - {isin: IE00B4L5YX21, listing: "SXR5 GY Equity", label: "iShares Core MSCI Japan IMI (Acc)"}
+      - {isin: IE00B4L5YX21, listing: "EUNN GY Equity", label: "iShares Core MSCI Japan IMI (Acc); benchmark MIMUJPNN"}
+      - {isin: IE00B53QDK08, listing: "SXR5 GY Equity", label: "iShares MSCI Japan (Acc)"}
       - {isin: LU0274209740, listing: "XMJP GY Equity", label: "Xtrackers MSCI Japan 1C"}
   - id: EQ_PACIFIC_EX_JAPAN
     group: equity
@@ -64,12 +66,12 @@ blocks:
     index: {id: "NDUEEGF Index", label: "MSCI Emerging Markets Net TR USD"}
     us_etf: {id: "EEM US Equity", label: "iShares MSCI Emerging Markets ETF"}
     ucits:
-      - {isin: IE00BKM4GZ66, listing: "IS3N GY Equity", label: "iShares Core MSCI EM IMI (Acc)"}
+      - {isin: IE00BKM4GZ66, listing: "IS3N GY Equity", label: "iShares Core MSCI EM IMI (Acc); benchmark MIMUEMRN (IMI, not NDUEEGF)"}
       - {isin: IE00BTJRMP35, listing: "XMME GY Equity", label: "Xtrackers MSCI Emerging Markets 1C"}
   - id: EQ_GLOBAL_SMALL
     group: equity
     label: "Global small cap"
-    index: {id: "NCUDWI Index", label: "MSCI World Small Cap Net TR USD (ticker to confirm)"}
+    index: {id: "NCUDWI Index", label: "MSCI World Small Cap Net TR USD"}
     us_etf: null  # no clean US-listed global developed small-cap ETF with long history: index only
     ucits:
       - {isin: IE00BF4RFH31, listing: "IUSN GY Equity", label: "iShares MSCI World Small Cap (Acc)"}
@@ -85,7 +87,7 @@ blocks:
   - id: FI_EUR_GOVT_1_3
     group: fixed_income
     label: "EUR government 1-3y"
-    index: {id: "LET1TREU Index", label: "Bloomberg Euro Treasury 1-3y TR EUR (ticker to confirm)"}
+    index: {id: "LET1TREU Index", label: "Bloomberg Euro Treasury 1-3y TR EUR"}
     us_etf: null
     ucits:
       - {isin: IE00B14X4Q57, listing: "IBGS NA Equity", label: "iShares Euro Govt Bond 1-3yr (Dist)"}
@@ -93,7 +95,7 @@ blocks:
   - id: FI_EUR_LINKERS
     group: fixed_income
     label: "EUR inflation-linked government"
-    index: {id: "BCEI1T Index", label: "Bloomberg Euro Govt Inflation-Linked TR EUR (ticker to confirm)"}
+    index: {id: "BEIG1T Index", label: "Bloomberg Euro Govt Inflation-Linked TR EUR (IBCI benchmark)"}
     us_etf: null
     ucits:
       - {isin: IE00B0M62X26, listing: "IBCI NA Equity", label: "iShares Euro Inflation Linked Govt Bond (Acc)"}
@@ -107,14 +109,14 @@ blocks:
   - id: FI_GLOBAL_AGG_EURH
     group: fixed_income
     label: "Global aggregate, EUR-hedged"
-    index: {id: "LEGATREH Index", label: "Bloomberg Global Aggregate TR EUR-hedged (ticker to confirm)"}
+    index: {id: "LEGATREH Index", label: "Bloomberg Global Aggregate TR EUR-hedged"}
     us_etf: null
     ucits:
       - {isin: IE00BDBRDM35, listing: "EUNA GY Equity", label: "iShares Core Global Aggregate Bond EUR Hedged (Acc)"}
   - id: FI_UST_UNHEDGED
     group: fixed_income
     label: "US Treasuries, unhedged"
-    index: {id: "LUATTRUU Index", label: "Bloomberg US Treasury TR USD"}
+    index: {id: "LUATTRUU Index", label: "Bloomberg US Treasury TR USD (OPEN: all maturities; UCITS fund is 7-10y, its benchmark IDCOT7 has no px_last)"}
     us_etf: {id: "GOVT US Equity", label: "iShares US Treasury Bond ETF"}
     ucits:
       - {isin: IE00B3VWN518, listing: "SXRM GY Equity", label: "iShares $ Treasury Bond 7-10yr (Acc)"}
@@ -125,7 +127,7 @@ blocks:
     us_etf: null
     hedged_to: EUR
     ucits:
-      - {isin: IE00BGPP6697, listing: null, label: "iShares $ Treasury Bond 7-10yr EUR Hedged (Acc)"}
+      - {isin: IE00BGPP6697, listing: "IBB1 GY Equity", label: "iShares $ Treasury Bond 7-10yr EUR Hedged (Acc)"}
   - id: FI_EUR_MONEY_MARKET
     group: fixed_income
     label: "EUR money market"
@@ -137,7 +139,7 @@ blocks:
   - id: RA_GOLD
     group: real_assets
     label: "Gold (ETC, non-UCITS; tax CONFIRM)"
-    index: {id: "GOLDLNPM Index", label: "LBMA Gold Price PM USD"}
+    index: {id: "GOLDLNPM Index", label: "LBMA Gold Price PM USD (OPEN: px_last returns no history; field to find)"}
     us_etf: {id: "GLD US Equity", label: "SPDR Gold Shares"}
     ucits:  # ETCs, not UCITS: hard filter `ucits` is waived for this block by design
       - {isin: DE000A0S9GB0, listing: "4GLD GY Equity", label: "Xetra-Gold"}
@@ -146,7 +148,7 @@ blocks:
     group: real_assets
     optional: true
     label: "Global REITs (optional)"
-    index: {id: "TRNGLU Index", label: "FTSE EPRA Nareit Developed Net TR USD (ticker to confirm)"}
+    index: {id: "TRNGLU Index", label: "FTSE EPRA Nareit Developed Net TR USD"}
     us_etf: {id: "REET US Equity", label: "iShares Global REIT ETF"}
     ucits:
       - {isin: IE00B1FZS350, listing: "IQQ6 GY Equity", label: "iShares Developed Markets Property Yield (Dist)"}
