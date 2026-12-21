@@ -553,3 +553,42 @@ def test_window_without_shared_day_is_dropped_not_misplaced() -> None:
     got = pd.concat(out).set_index("value_date")["value"]
     assert list(got) == [100.0, 110.0, pytest.approx(121.0)]
     assert [i.rule for i in issues] == ["chain_gap"]
+
+
+def test_rebased_total_return_keeps_its_level_across_bundles_with_other_starts(
+    ws: Workspace, tmp_path: Path
+) -> None:
+    # A TR index that grows faster than the price (a distributing fund) restarts at the price on
+    # each bundle's first day. A later bundle with another start must not "revise" the stored
+    # levels or make the latest view jump where its data starts (review of PR 8, M1).
+    def bundle(start: str, name: str) -> Path:
+        text = SPEC_YAML.replace("start: 2023-01-02", f"start: {start}")
+        return run_download(FakeBql(), DownloadSpec.from_yaml_text(text), tmp_path / name,
+                            log=lambda _m: None)  # fmt: skip
+
+    def tr(df: pd.DataFrame) -> pd.Series:
+        s = df[(df["id"] == "EUNL GY Equity") & (df["field"] == "tot_return_index_gross_dvds")]
+        return s.set_index(pd.to_datetime(s["value_date"]))["value"].sort_index()
+
+    first = ingest_bundle(ws, bundle("2023-01-02", "a"))
+    stored = tr(load_table(ws, "prices"))
+    res = ingest_bundle(ws, bundle("2023-06-01", "b"))
+    assert res.accepted, _report(res.run_dir)["issues"]
+    revs = [i for i in _report(res.run_dir)["issues"] if i["rule"] == "revision"]
+    assert not [i for i in revs if "tot_return" in i["message"]], revs
+    latest = tr(as_of(load_table(ws, "prices"), "prices", datetime(2100, 1, 1, tzinfo=UTC)))
+    pd.testing.assert_series_equal(latest, stored, check_names=False, rtol=1e-9)
+    assert first.accepted
+
+
+def test_rebased_series_with_no_day_in_common_with_the_store_is_refused(
+    ws: Workspace, tmp_path: Path
+) -> None:
+    a = SPEC_YAML.replace("start: 2023-01-02", "start: 2021-01-04").replace(
+        "end: 2023-12-29", "end: 2021-12-31"
+    )
+    ingest_bundle(ws, run_download(FakeBql(), DownloadSpec.from_yaml_text(a), tmp_path / "a",
+                                   log=lambda _m: None))  # fmt: skip
+    res = ingest_bundle(ws, _bundle(tmp_path, name="b"))
+    assert not res.accepted
+    assert "rebased_no_common_day" in _rules(_report(res.run_dir))

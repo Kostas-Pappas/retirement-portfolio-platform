@@ -11,6 +11,9 @@ from rpp.config.models import Workspace
 from rpp.storage.snapshot import create_snapshot, restore_snapshot
 from rpp.storage.workspace import init_workspace, open_reader, open_writer
 
+# The repository folder when rpp runs from a checkout (``uv sync`` installs it editable).
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="rpp")
@@ -36,7 +39,11 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("universe-report", help="step 5.4a ETF scores, overlap and block histories")
     p.add_argument("root", type=Path, help="workspace with an ingested universe bundle")
     p.add_argument("out", type=Path, help="new or empty output folder")
-    p.add_argument("--blocks", type=Path, default=Path("config/universe/etf-blocks.yaml"))
+    p.add_argument(
+        "--blocks",
+        type=Path,
+        help="block file (default: config/universe/etf-blocks.yaml of this repository)",
+    )
     p.add_argument("--as-of", help="last price date to use (default: latest EURUSD close)")
     args = parser.parse_args(argv)
 
@@ -89,6 +96,10 @@ def main(argv: list[str] | None = None) -> int:
         from rpp.universe.etf.registry import load_blocks
         from rpp.universe.etf.report import build_report, load_universe_data, write_report
 
+        blocks_path = args.blocks or REPO_ROOT / "config" / "universe" / "etf-blocks.yaml"
+        if not blocks_path.is_file():
+            print(f"block file not found: {blocks_path} (pass --blocks)", file=sys.stderr)
+            return 2
         root = args.root.resolve()
         data = load_universe_data(Workspace(root=root))
         fx = data.series("EURUSD Curncy", "px_last")
@@ -99,7 +110,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print("no EURUSD prices in the workspace: pass --as-of", file=sys.stderr)
             return 2
-        rep = build_report(load_blocks(args.blocks), data, day)
+        rep = build_report(load_blocks(blocks_path), data, day)
         path = write_report(rep, args.out.resolve(), day, f"workspace {root}")
         print(path.read_text(encoding="utf-8"))
         return 0 if rep.passed else 1

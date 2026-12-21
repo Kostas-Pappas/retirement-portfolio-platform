@@ -205,6 +205,9 @@ class BlockHistory:
     adjustments: dict[str, float]  # layer -> annual drag applied
     joins: pd.DataFrame
     notes: list[str] = field(default_factory=list)
+    # layer -> (weekly correlation, annualised tracking error) of the adjusted proxy against the
+    # UCITS fund over the fit window: a wrong proxy or a currency error shows up here.
+    fit: dict[str, tuple[float, float]] = field(default_factory=dict)
 
 
 def block_history(
@@ -261,6 +264,7 @@ def block_history(
         raise ValueError(f"{block.id}: no data for any layer")
     adj: dict[str, Adjustment] = {}
     applied: dict[str, float] = {}
+    fit: dict[str, tuple[float, float]] = {}
     for name in ("us_etf", "index"):
         if name in levels and "ucits" in levels:
             t = estimate_tracking(levels[name], levels["ucits"])
@@ -269,8 +273,27 @@ def block_history(
                 t = 0.0
             adj[name] = Adjustment(tracking=t)
             applied[name] = t
+            fit[name] = proxy_fit(levels[name], levels["ucits"])
     out = splice(levels, adj)
-    return BlockHistory(block.id, listing, out, applied, joins(out), notes)
+    return BlockHistory(block.id, listing, out, applied, joins(out), notes, fit)
+
+
+def proxy_fit(proxy: pd.Series, target: pd.Series, years: float = 3.0) -> tuple[float, float]:
+    """Weekly (Friday) return correlation and annualised tracking error of ``proxy`` against
+    ``target`` over the first ``years`` both exist (the window the adjustment is fitted on).
+    Weekly, because a US ETF and a Xetra fund close hours apart. The adjustment is a constant
+    drag, so it changes neither number."""
+    both = pd.concat([proxy, target], axis=1, join="inner").dropna()
+    if len(both) < 2:
+        return float("nan"), float("nan")
+    both = both[both.index <= both.index.min() + pd.DateOffset(days=round(365.25 * years))]
+    wk = both.resample("W-FRI").last().dropna().pct_change().dropna()
+    if len(wk) < 26:
+        return float("nan"), float("nan")
+    flat = (wk.std() == 0).any()  # a constant series has no correlation
+    corr = float("nan") if flat else float(wk.iloc[:, 0].corr(wk.iloc[:, 1]))
+    te = float((wk.iloc[:, 0] - wk.iloc[:, 1]).std() * np.sqrt(52))
+    return corr, te
 
 
 def regular_from(

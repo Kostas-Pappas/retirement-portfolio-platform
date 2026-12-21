@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from rpp.universe.etf.build import BlockHistory, UniverseData
+from rpp.universe.etf.build import BlockHistory, UniverseData, proxy_fit
 from rpp.universe.etf.registry import Block, Candidate, Layer
 from rpp.universe.etf.report import (
     build_report,
@@ -89,6 +89,22 @@ def test_gate_fails_on_a_join_jump_a_late_start_and_missing_overlap() -> None:
     assert not g["EQ: starts by 2005-03-01"]
     assert g["EQ: one layer per day"]
     assert not g.filter(like="overlap").any()
+
+
+def test_gate_fails_when_a_proxy_does_not_track_the_fund() -> None:
+    rng = np.random.default_rng(3)
+    days = pd.bdate_range("2005-01-03", "2012-12-31")
+    idx = pd.Series(100 * np.cumprod(1 + rng.normal(0, 0.01, len(days))), index=days)
+    other = pd.Series(50 * np.cumprod(1 + rng.normal(0, 0.01, len(days))), index=days)
+    fund = other[other.index >= "2009-01-02"]  # the fund follows something else
+    corr, te = proxy_fit(idx, fund)
+    assert abs(corr) < 0.3 and te > 0.15
+    assert proxy_fit(idx, idx[idx.index >= "2009-01-02"] * 2)[0] == pytest.approx(1.0)
+    s = pd.DataFrame({"ret": idx.pct_change(), "layer": "index", "level": idx / idx.iloc[0]})
+    h = BlockHistory("EQ", "X", s, {"index": 0.0}, pd.DataFrame(columns=["from", "to"]),
+                     fit={"index": (corr, te)})  # fmt: skip
+    g = gate_checks({"EQ": h}, pd.DataFrame()).set_index("check")["result"]
+    assert not g["EQ: index tracks the fund (weekly corr >= 0.8)"]
 
 
 def test_suspect_days_are_large_moves_reversed_next_day() -> None:

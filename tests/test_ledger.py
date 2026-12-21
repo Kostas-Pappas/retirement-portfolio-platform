@@ -284,7 +284,7 @@ def test_a_close_older_than_the_stale_limit_is_refused() -> None:
         Ledger([ETF, STK], ZERO, MarketData(px)).run(orders, _d("2025-01-02"), _d("2025-01-31"))
 
 
-def test_closes_in_an_older_quote_currency_are_not_used() -> None:
+def test_closes_count_only_in_the_instruments_own_currency() -> None:
     from datetime import UTC, datetime
 
     days = pd.to_datetime(["2024-01-02", "2024-01-03", "2024-01-04"])
@@ -301,9 +301,13 @@ def test_closes_in_an_older_quote_currency_are_not_used() -> None:
     )
     md = MarketData(px)
     known = datetime(2024, 2, 1, tzinfo=UTC)
-    assert md.last_close("X GY Equity", date(2024, 1, 4), known) == (date(2024, 1, 4), 101.0)
+    x = "X GY Equity"
+    assert md.last_close(x, date(2024, 1, 4), known, "EUR") == (date(2024, 1, 4), 101.0)
     with pytest.raises(LookupError):
-        md.last_close("X GY Equity", date(2024, 1, 2), known)
-    assert md.calendar(date(2024, 1, 1), date(2024, 1, 5), ["X GY Equity"]) == [
+        md.last_close(x, date(2024, 1, 2), known, "EUR")
+    assert md.calendar(date(2024, 1, 1), date(2024, 1, 5), [x], {x: "EUR"}) == [
         date(2024, 1, 3), date(2024, 1, 4)
     ]  # fmt: skip
+    # No look-ahead: on 2024-01-02 a USD instrument sees its USD close, whatever came later.
+    assert md.last_close(x, date(2024, 1, 2), known, "USD") == (date(2024, 1, 2), 110.0)
+    assert md.close(x, date(2024, 1, 2), known, currency="USD") == 110.0

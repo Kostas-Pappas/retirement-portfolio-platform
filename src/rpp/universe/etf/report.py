@@ -34,7 +34,12 @@ SPIKE_FLOOR = 0.01  # moves under 1% are never listed (money-market noise)
 P0_FUND = "EUNL GY Equity"  # iShares Core MSCI World, IE00B4L5Y983
 P0_TWIN = "XDWD GY Equity"  # Xtrackers MSCI World
 P0_MIN_OVERLAP = 0.95
-HISTORY_START_BY = pd.Timestamp("2005-03-01")  # every block covers the 2005+ robustness window
+HISTORY_START_BY = pd.Timestamp("2005-03-01")  # every block covers the 2005+ window
+# Adjusted proxy vs UCITS fund over the fit window, weekly returns (review of PR 8, m1). A US
+# ETF closes hours after a Xetra fund, so equity proxies show a few % of tracking error from
+# timing alone; a wrong proxy, currency or scale shows as a low correlation.
+MIN_PROXY_CORR = 0.80
+TE_FLAG = 0.10  # listed in the notes, not a gate failure
 
 
 def load_universe_data(ws: Workspace, decision_ts: datetime | None = None) -> UniverseData:
@@ -76,8 +81,26 @@ def history_summary(h: BlockHistory) -> dict[str, object]:
         "max_drawdown": dd,
         "max_abs_daily": float(r.abs().max()) if len(r) else np.nan,
         "suspect_days": "; ".join(f"{d.date()} {v:+.2%}" for d, v in spikes.items()),
-        "notes": "; ".join(h.notes),
+        "fit_us_etf": _fit_text(h, "us_etf"),
+        "fit_index": _fit_text(h, "index"),
+        "notes": "; ".join(
+            [
+                *h.notes,
+                *(
+                    f"{k}: tracking error {te:.1%}/y vs the fund over the fit window"
+                    for k, (_, te) in h.fit.items()
+                    if te > TE_FLAG
+                ),
+            ]
+        ),
     }
+
+
+def _fit_text(h: BlockHistory, layer: str) -> str:
+    if layer not in h.fit:
+        return ""
+    c, te = h.fit[layer]
+    return f"corr {c:.2f}, TE {te:.1%}"
 
 
 @dataclass
@@ -130,6 +153,10 @@ def join_jumps(h: BlockHistory) -> list[str]:
     return out
 
 
+def _is_rate(h: BlockHistory) -> bool:
+    return any("cash index" in n for n in h.notes)
+
+
 def gate_checks(hist: dict[str, BlockHistory], overlap: pd.DataFrame) -> pd.DataFrame:
     """Real-data checks of the 5.4a gate (the synthetic ones are unit tests)."""
     rows: list[tuple[str, bool, str]] = []
@@ -141,6 +168,11 @@ def gate_checks(hist: dict[str, BlockHistory], overlap: pd.DataFrame) -> pd.Data
         rows.append(
             (f"{k}: no jump at a join", not jumps, "; ".join(jumps) or f"{len(h.joins)} joins")
         )
+        for layer, (corr, _) in h.fit.items():
+            if layer == "index" and _is_rate(h):
+                continue  # a cash index against a money-market fund: tiny moves, no signal
+            name = f"{k}: {layer} tracks the fund (weekly corr >= {MIN_PROXY_CORR})"
+            rows.append((name, bool(corr >= MIN_PROXY_CORR), f"{corr:.3f}"))
         rows.append((f"{k}: starts by {HISTORY_START_BY.date()}", s.index[0] <= HISTORY_START_BY,
                      str(s.index[0].date())))  # fmt: skip
     if P0_FUND in overlap.index and P0_TWIN in overlap.index:
@@ -205,8 +237,8 @@ def write_report(rep: UniverseReport, out: Path, as_of: pd.Timestamp, source: st
 
 SCORE_COLS = ["block", "listing", "eligible", "rank", "score", "ter", "aum_eur",
               "tracking_difference_3y", "spread_bps", "fail_reasons"]  # fmt: skip
-SUMMARY_COLS = ["block", "listing", "start", "joins", "adj_us_etf", "adj_index", "cagr",
-                "vol_annual", "max_drawdown", "suspect_days"]  # fmt: skip
+SUMMARY_COLS = ["block", "listing", "start", "joins", "adj_us_etf", "adj_index", "fit_us_etf",
+                "fit_index", "cagr", "vol_annual", "max_drawdown", "suspect_days"]  # fmt: skip
 
 
 def _fmt(v: object) -> str:
