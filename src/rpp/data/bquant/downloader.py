@@ -124,7 +124,8 @@ FIELD_PLAN: tuple[FieldPlan, ...] = (
     FieldPlan(
         "aum",
         "fund_total_assets",
-        "fund_total_assets(" + _RANGE + ",per=M,fill=NA)",
+        # currency=EUR: without it AUM comes in the fund's own currency (XMJP GY in JPY).
+        "fund_total_assets(" + _RANGE + ",per=M,fill=NA,currency=EUR)",
         ("etf_listing",),
         False,
     ),

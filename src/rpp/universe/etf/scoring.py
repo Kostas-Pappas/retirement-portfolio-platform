@@ -46,13 +46,19 @@ class HardFilters:
             out.append("not UCITS")
         if self.require_kid and not bool(row.get("kid", False)):
             out.append("no retail KID")
-        if not row.get("aum_eur", 0) >= self.min_aum_eur:
-            out.append(f"AUM {row.get('aum_eur', 0) / 1e6:,.0f}m < {self.min_aum_eur / 1e6:,.0f}m")
+        aum = row.get("aum_eur", np.nan)
+        if aum is None or np.isnan(aum):
+            out.append("AUM unknown")
+        elif not aum >= self.min_aum_eur:
+            out.append(f"AUM {aum / 1e6:,.0f}m < {self.min_aum_eur / 1e6:,.0f}m")
         if not row.get("history_years", 0) >= self.min_history_years:
             out.append(f"history {row.get('history_years', 0):.1f}y < {self.min_history_years:g}y")
         cap = self.max_ter_satellite if satellite else self.max_ter_core
-        if not row.get("ter", np.inf) <= cap:
-            out.append(f"TER {row.get('ter', np.nan):.2%} > {cap:.2%}")
+        ter = row.get("ter", np.nan)
+        if ter is None or np.isnan(ter):
+            out.append("TER unknown")
+        elif not ter <= cap:
+            out.append(f"TER {ter:.2%} > {cap:.2%}")
         return out
 
 

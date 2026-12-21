@@ -15,6 +15,7 @@ GROUPS = ("equity", "fixed_income", "real_assets")
 class Layer:
     id: str
     label: str = ""
+    currency: str | None = None  # quote currency when Bloomberg's crncy() is not one (XAU)
 
 
 @dataclass(frozen=True)
@@ -38,7 +39,10 @@ class Block:
 
 
 def _layer(d: dict[str, Any] | None) -> Layer | None:
-    return None if not d else Layer(id=str(d["id"]), label=str(d.get("label", "")))
+    if not d:
+        return None
+    ccy = d.get("currency")
+    return Layer(id=str(d["id"]), label=str(d.get("label", "")), currency=str(ccy) if ccy else None)
 
 
 def load_blocks(path: Path) -> list[Block]:

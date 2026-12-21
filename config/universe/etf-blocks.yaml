@@ -139,7 +139,7 @@ blocks:
   - id: RA_GOLD
     group: real_assets
     label: "Gold (ETC, non-UCITS; tax CONFIRM)"
-    index: {id: "XAU Curncy", label: "Gold spot USD/oz (LBMA fix GOLDLNPM has no px_last in BQL)"}
+    index: {id: "XAU Curncy", currency: USD, label: "Gold spot USD/oz (LBMA fix GOLDLNPM has no px_last in BQL; crncy() says XAU)"}
     us_etf: {id: "GLD US Equity", label: "SPDR Gold Shares"}
     ucits:  # ETCs, not UCITS: hard filter `ucits` is waived for this block by design
       - {isin: DE000A0S9GB0, listing: "4GLD GY Equity", label: "Xetra-Gold"}
