@@ -198,3 +198,23 @@ def test_etf_universe_spec_is_generated_from_the_block_list() -> None:
     assert by_id["ESTRON Index"]["role"] == "rate"  # common cash role wins over the proxy role
     assert ds.holdings and len(ds.holdings["funds"]) == sum(len(b.ucits) for b in blocks)
     assert all(len(q["ids"]) <= 10 for q in build_queries(ds))
+
+
+def test_splice_follows_each_layers_own_calendar_after_handover() -> None:
+    # The index trades on a day the UCITS listing is closed (e.g. a Xetra holiday): that day must
+    # not be counted on top of the UCITS return that spans it.
+    index = _levels("2010-01-04", "2010-12-31", 0.10)
+    ucits = _levels("2010-06-01", "2010-12-31", 0.03).drop(pd.Timestamp("2010-10-04"))
+    out = splice({"index": index, "ucits": ucits})
+    after = out[out.index > pd.Timestamp("2010-06-01")]
+    assert pd.Timestamp("2010-10-04") not in out.index and (after["layer"] == "ucits").all()
+    growth = out["level"].iloc[-1] / out.loc[pd.Timestamp("2010-06-01"), "level"]
+    assert growth == pytest.approx(ucits.iloc[-1] / ucits.iloc[0], rel=1e-12)
+    # a UCITS series older than the index simply wins from its start
+    old = splice({"index": index, "ucits": _levels("2009-01-01", "2010-12-31", 0.03)})
+    assert set(old["layer"]) == {"ucits"}
+    # UCITS older than the US ETF but younger than the index: index -> UCITS, US ETF unused
+    mix = splice(
+        {"index": index, "us_etf": _levels("2010-09-01", "2010-12-31", 0.0), "ucits": ucits}
+    )
+    assert list(joins(mix)["to"]) == ["ucits"]
