@@ -48,6 +48,31 @@ def split_rows(sid: str, rows: list[dict[str, Any]]) -> pd.DataFrame:
     return pd.DataFrame(full, index=pd.Index([sid] * len(rows), name="ID"))
 
 
+def holdings_rows(fund: str, d: str) -> pd.DataFrame:
+    """Real-layout holdings (PK's probe 2026-12-21): WEIGHTS in percent summing to 100, a cash
+    line, a short futures line with a negative weight, and one security listed twice."""
+    secs = ["AAPL US Equity", "MSFT US Equity", "NESN SW Equity", "MSFT US Equity",
+            "EUR Curncy", "ESZ6 Index"]  # fmt: skip
+    w = [40.0, 30.0, 20.0, 5.0, 6.0, -1.0]
+    n = len(secs)
+    return pd.DataFrame(
+        {
+            "SOURCE": ["ETF"] * n,
+            "POSITION_TYPE": ["L", "L", "L", "L", "L", "S"],
+            "REPORT_DATE": [pd.Timestamp(d) - pd.Timedelta(days=3)] * n,
+            "POSITION": [100.0, 50.0, 80.0, 10.0, 1e6, -2.0],
+            "POSITION_CHANGE": [0.0] * n,
+            "WEIGHTS": w,
+            "CURRENCY": ["EUR"] * n,
+            "REPORTED_MKT_VAL": [x * 1e4 for x in w],
+            "DATE": [pd.Timestamp(d)] * n,
+            "ORIG_IDS": [fund] * n,
+            "id()": secs,
+        },
+        index=pd.Index(secs, name="ID"),
+    )
+
+
 CCY = {
     "EUNL GY Equity": "EUR",
     "IWDA NA Equity": "EUR",
@@ -80,6 +105,14 @@ class FakeBql:
 
     def execute(self, query: str) -> list[Item]:
         self.queries.append(query)
+        h = re.match(r"get\(id\(\)\) for\(holdings\('([^']+)',dates=([\d-]+)\)\)$", query)
+        if h:
+            if "holdings" in self.fail:
+                raise RuntimeError("simulated BQL error for holdings")
+            df = holdings_rows(h.group(1), h.group(2))
+            if self.tweak is not None:
+                df = self.tweak("holdings", df)
+            return [Item("id()", df)]
         m = re.match(r"get\((\w+)\((.*)\)\) for\(\[(.*)\]\)$", query)
         assert m, query
         item, args, ids_s = m.groups()

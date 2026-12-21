@@ -441,3 +441,63 @@ def test_blank_bql_currency_is_missing_not_a_mismatch(ws: Workspace, tmp_path: P
     assert res.accepted and "currency_mismatch" not in _rules(_report(res.run_dir))
     px = load_table(ws, "prices")
     assert px.loc[px["id"] == "ESTRON Index", "currency"].isna().all()
+
+
+def test_chunked_download_ingests_like_one_query(ws: Workspace, tmp_path: Path) -> None:
+    text = SPEC_YAML.replace(
+        "price_ca_adj: RAW", "price_ca_adj: RAW\nmax_years_per_query: 1\nmax_ids_per_query: 2"
+    ).replace("end: 2023-12-29", "end: 2024-06-28")
+    spec = DownloadSpec.from_yaml_text(text)
+    res = ingest_bundle(ws, run_download(FakeBql(), spec, tmp_path / "dl", log=lambda _m: None))
+    assert res.accepted, _report(res.run_dir)["issues"]
+    px = load_table(ws, "prices")
+    last = px[(px["id"] == "EUNL GY Equity") & (px["field"] == "px_last")]
+    assert len(last) == len(pd.bdate_range("2023-01-02", "2024-06-28"))
+    assert not last.duplicated("value_date").any()
+
+
+def test_holdings_are_ingested_point_in_time(ws: Workspace, tmp_path: Path) -> None:
+    text = SPEC_YAML + "holdings:\n  funds: ['EUNL GY Equity']\n  dates: [2023-03-31, 2023-06-30]\n"
+    spec = DownloadSpec.from_yaml_text(text)
+    res = ingest_bundle(ws, run_download(FakeBql(), spec, tmp_path / "dl", log=lambda _m: None))
+    assert res.accepted, _report(res.run_dir)["issues"]
+    h = load_table(ws, "holdings")
+    q1 = h[pd.to_datetime(h["as_of_date"]) == pd.Timestamp("2023-03-31")]
+    # MSFT listed twice (30 + 5) is summed; cash and the short future are kept as returned.
+    w = q1.set_index("security")["weight"]
+    assert w["MSFT US Equity"] == pytest.approx(0.35) and w["ESZ6 Index"] == pytest.approx(-0.01)
+    assert w.sum() == pytest.approx(1.0) and len(q1) == 5
+    assert (pd.to_datetime(q1["report_date"]) == pd.Timestamp("2023-03-28")).all()
+    assert set(h["available_at_source"]) == {"rule:snapshot_plus_30d"}
+    seen = as_of(h, "holdings", datetime(2023, 7, 15, tzinfo=UTC))
+    assert set(pd.to_datetime(seen["as_of_date"])) == {pd.Timestamp("2023-03-31")}
+    seen = as_of(h, "holdings", datetime(2023, 8, 1, tzinfo=UTC))
+    assert set(pd.to_datetime(seen["as_of_date"])) == {
+        pd.Timestamp("2023-03-31"), pd.Timestamp("2023-06-30")
+    }  # fmt: skip
+
+
+def test_early_history_in_another_currency_warns_latest_mismatch_rejects(
+    ws: Workspace, tmp_path: Path
+) -> None:
+    # SXR8 GY (check 3, 2026-12-21): early closes quoted in USD, later ones in EUR.
+    def early_usd(d: pd.DataFrame) -> pd.DataFrame:
+        d = d.copy()
+        d.loc[
+            (d.index == "EUNL GY Equity") & (pd.to_datetime(d["DATE"]).dt.month <= 2), "CURRENCY"
+        ] = "USD"
+        return d
+
+    res = ingest_bundle(ws, _bundle(tmp_path, _tweak("px_last", early_usd), name="a"))
+    rules = _rules(_report(res.run_dir))
+    assert res.accepted and "currency_history" in rules and "currency_mismatch" not in rules
+
+    def late_usd(d: pd.DataFrame) -> pd.DataFrame:
+        d = d.copy()
+        d.loc[
+            (d.index == "EUNL GY Equity") & (pd.to_datetime(d["DATE"]).dt.month == 12), "CURRENCY"
+        ] = "USD"
+        return d
+
+    res = ingest_bundle(ws, _bundle(tmp_path, _tweak("px_last", late_usd), name="b"))
+    assert not res.accepted and "currency_mismatch" in _rules(_report(res.run_dir))

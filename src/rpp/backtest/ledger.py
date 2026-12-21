@@ -113,6 +113,13 @@ class MarketData:
         px["value_date"] = pd.to_datetime(px["value_date"]).dt.date
         px["_avail"] = pd.to_datetime(px["available_at"], utc=True)
         px = px.sort_values(["value_date", "ingested_at"], kind="stable")
+        if "currency" in px.columns:
+            # Some Xetra lines (e.g. SXR8 GY) carry early history quoted in USD and later in EUR
+            # (BQuant check 3, 2026-12-21). The ledger trades the current quote only, so a close
+            # in any other currency than the id's latest one is not a usable close.
+            ccy = px["currency"].where(px["currency"].notna() & px["currency"].ne(""))
+            latest = ccy.groupby(px["id"]).transform("last")
+            px = px[ccy.isna() | latest.isna() | ccy.eq(latest)]
         self._px = px
         self._by_id = {str(k): g.reset_index(drop=True) for k, g in px.groupby("id")}
         self._div = dividends if dividends is not None else pd.DataFrame()

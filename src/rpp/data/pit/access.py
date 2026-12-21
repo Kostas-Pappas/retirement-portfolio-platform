@@ -31,6 +31,7 @@ TABLE_KEYS: dict[str, list[str]] = {
     "dividends": ["id", "ex_date", "dividend_type"],
     "splits": ["id", "effective_date"],
     "macro_release": ["id", "value_date"],
+    "holdings": ["fund", "as_of_date", "security", "position_type"],
 }
 
 

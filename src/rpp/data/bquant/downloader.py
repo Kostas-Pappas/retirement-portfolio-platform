@@ -34,7 +34,11 @@ from typing import Any, Protocol
 
 from rpp.data.bundle import FORMAT, FORMAT_VERSION, MANIFEST_NAME, RAW_DIR, sha256_file
 
-DOWNLOADER_VERSION = "1.0.0"
+DOWNLOADER_VERSION = "1.1.0"
+# BQL refuses very long daily series ("BQLLargeQueryError": ~30 years of one id fails, 12 years of
+# 9 ids works; 2026-12-21). Long ranges are split into windows and big id lists into batches.
+DEFAULT_MAX_YEARS = 10
+DEFAULT_MAX_IDS = 25
 ROLES = ("etf_listing", "stock", "index", "fx", "rate", "macro")
 # What a series is for. Only one purpose may deflate real returns (decision D5-01).
 PURPOSES = ("real_return_deflator", "linker_indexation", "cash_base")
@@ -148,6 +152,9 @@ class DownloadSpec:
     securities: tuple[dict[str, Any], ...]
     text: str  # the spec file exactly as read, hashed into the manifest
     cash_rate: dict[str, Any] | None = None
+    max_years_per_query: int = DEFAULT_MAX_YEARS
+    max_ids_per_query: int = DEFAULT_MAX_IDS
+    holdings: dict[str, Any] | None = None  # {"funds": [...], "dates": [...]} (ISO strings)
 
     @classmethod
     def from_yaml_text(cls, text: str, today: date | None = None) -> DownloadSpec:
@@ -185,6 +192,13 @@ class DownloadSpec:
         cash = d.get("cash_rate")
         if cash is not None:
             cash = _check_cash(cash, {s["id"]: s for s in secs})
+        max_years = int(d.get("max_years_per_query", DEFAULT_MAX_YEARS))
+        max_ids = int(d.get("max_ids_per_query", DEFAULT_MAX_IDS))
+        if max_years < 1 or max_ids < 1:
+            raise ValueError("max_years_per_query and max_ids_per_query must be >= 1")
+        hold = d.get("holdings")
+        if hold is not None:
+            hold = _check_holdings(hold, {s["id"]: s for s in secs})
         return cls(
             name=str(d["name"]),
             start=start,
@@ -193,6 +207,9 @@ class DownloadSpec:
             securities=tuple(dict(s) for s in secs),
             text=text,
             cash_rate=cash,
+            max_years_per_query=max_years,
+            max_ids_per_query=max_ids,
+            holdings=hold,
         )
 
     def ids_for(self, roles: Sequence[str]) -> list[str]:
@@ -206,6 +223,9 @@ class DownloadSpec:
             "price_ca_adj": self.price_ca_adj,
             "securities": list(self.securities),
             "cash_rate": self.cash_rate,
+            "max_years_per_query": self.max_years_per_query,
+            "max_ids_per_query": self.max_ids_per_query,
+            "holdings": self.holdings,
         }
 
 
@@ -243,6 +263,53 @@ def _check_cash(cash: dict[str, Any], secs: dict[str, dict[str, Any]]) -> dict[s
     return out
 
 
+def _check_holdings(hold: dict[str, Any], secs: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Validate the holdings request: listed ETF funds and explicit snapshot dates."""
+    if set(hold) - {"funds", "dates"}:
+        raise ValueError(f"holdings allows only funds and dates, got {sorted(hold)}")
+    funds = list(hold.get("funds") or [])
+    dates = sorted({_as_date(x).isoformat() for x in hold.get("dates") or []})
+    if not funds or not dates:
+        raise ValueError("holdings needs at least one fund and one date")
+    for f in funds:
+        if f not in secs or secs[f]["role"] != "etf_listing":
+            raise ValueError(f"holdings: {f!r} must be a listed security with role etf_listing")
+    if len(set(funds)) != len(funds):
+        raise ValueError("holdings: duplicate fund")
+    return {"funds": funds, "dates": dates}
+
+
+def quarter_ends(start: date, end: date) -> list[date]:
+    """Calendar quarter-end dates in [start, end] (a helper for holdings schedules)."""
+    out: list[date] = []
+    y, q = start.year, (start.month - 1) // 3
+    while True:
+        m = 3 * (q + 1)
+        d = date(y, m, 31 if m in (3, 12) else 30)
+        if d > end:
+            return out
+        if d >= start:
+            out.append(d)
+        q += 1
+        if q == 4:
+            y, q = y + 1, 0
+
+
+def date_windows(start: date, end: date, max_years: int) -> list[tuple[date, date]]:
+    """Split [start, end] into consecutive, non-overlapping windows of at most ``max_years``."""
+    out: list[tuple[date, date]] = []
+    lo = start
+    while lo <= end:
+        try:
+            nxt = lo.replace(year=lo.year + max_years)
+        except ValueError:  # 29 February
+            nxt = lo.replace(year=lo.year + max_years, day=28) + timedelta(days=1)
+        hi = min(end, nxt - timedelta(days=1))
+        out.append((lo, hi))
+        lo = hi + timedelta(days=1)
+    return out
+
+
 def _as_date(v: Any) -> date:
     if isinstance(v, datetime):
         return v.date()
@@ -252,26 +319,56 @@ def _as_date(v: Any) -> date:
 
 
 def build_queries(spec: DownloadSpec) -> list[dict[str, Any]]:
-    """Expand the field plan into concrete BQL string queries (one data item each)."""
+    """Expand the field plan into concrete BQL string queries (one data item each).
+
+    Time series are split into date windows of at most ``max_years_per_query`` and id batches of
+    at most ``max_ids_per_query``. A plan that needs one query keeps the plain id
+    ``<dataset>__<field>``; otherwise the parts are ``<dataset>__<field>__NNN``. Windows do not
+    overlap, so the parts never return the same row twice.
+    """
     out: list[dict[str, Any]] = []
     for fp in FIELD_PLAN:
         ids = spec.ids_for(fp.roles)
         if not ids:
             continue
-        item = fp.template.format(
-            start=spec.start.isoformat(), end=spec.end.isoformat(), ca_adj=spec.price_ca_adj
+        windows = (
+            date_windows(spec.start, spec.end, spec.max_years_per_query)
+            if "{start}" in fp.template
+            else [(spec.start, spec.end)]
         )
-        universe = "[" + ",".join(f"'{i}'" for i in ids) + "]"
-        out.append(
-            {
-                "query_id": f"{fp.dataset}__{fp.field}",
-                "dataset": fp.dataset,
-                "field": fp.field,
-                "ids": ids,
-                "bql": f"get({item}) for({universe})",
-                "required": fp.required,
-            }
-        )
+        n = spec.max_ids_per_query
+        batches = [ids[i : i + n] for i in range(0, len(ids), n)]
+        parts = [(w, b) for w in windows for b in batches]
+        for k, ((lo, hi), batch) in enumerate(parts):
+            item = fp.template.format(
+                start=lo.isoformat(), end=hi.isoformat(), ca_adj=spec.price_ca_adj
+            )
+            universe = "[" + ",".join(f"'{i}'" for i in batch) + "]"
+            qid = f"{fp.dataset}__{fp.field}" + (f"__{k:03d}" if len(parts) > 1 else "")
+            out.append(
+                {
+                    "query_id": qid,
+                    "dataset": fp.dataset,
+                    "field": fp.field,
+                    "ids": batch,
+                    "bql": f"get({item}) for({universe})",
+                    "required": fp.required,
+                }
+            )
+    if spec.holdings:
+        for fund in spec.holdings["funds"]:
+            for d in spec.holdings["dates"]:
+                tag = fund.lower().replace(" ", "-")
+                out.append(
+                    {
+                        "query_id": f"holdings__{tag}__{d.replace('-', '')}",
+                        "dataset": "holdings",
+                        "field": d,  # the snapshot date asked for
+                        "ids": [fund],
+                        "bql": f"get(id()) for(holdings('{fund}',dates={d}))",
+                        "required": False,
+                    }
+                )
     return out
 
 

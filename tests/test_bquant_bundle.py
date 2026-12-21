@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import itertools
 import json
 import zipfile
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -83,3 +84,50 @@ def test_tampered_or_unsafe_bundle_is_refused(tmp_path: Path) -> None:
         zf.writestr("../escape/manifest.json", json.dumps({}))
     with pytest.raises(BundleError, match="unsafe"):
         safe_extract_zip(bad, tmp_path / "y")
+
+
+def test_long_ranges_and_big_id_lists_are_split() -> None:
+    from rpp.data.bquant.downloader import date_windows
+
+    text = SPEC_YAML.replace("start: 2023-01-02", "start: 2000-01-01").replace(
+        "price_ca_adj: RAW", "price_ca_adj: RAW\nmax_years_per_query: 10\nmax_ids_per_query: 4"
+    )
+    qs = build_queries(_spec(text))
+    px = [q for q in qs if q["field"] == "px_last"]
+    # 2000-01-01..2023-12-29 = 3 windows; 6 priced ids in batches of 4 = 2 batches.
+    assert [q["query_id"] for q in px] == [f"prices__px_last__{k:03d}" for k in range(6)]
+    assert [len(q["ids"]) for q in px] == [4, 2, 4, 2, 4, 2]
+    assert "range(2000-01-01,2009-12-31)" in px[0]["bql"]
+    assert "range(2010-01-01,2019-12-31)" in px[2]["bql"]
+    assert "range(2020-01-01,2023-12-29)" in px[4]["bql"]
+    # Reference items have no date range: batched only.
+    isin = [q for q in qs if q["field"] == "id_isin"]
+    assert [q["query_id"] for q in isin] == ["reference__id_isin"]
+    w = date_windows(date(2000, 2, 29), date(2021, 3, 1), 10)
+    assert w == [
+        (date(2000, 2, 29), date(2010, 2, 28)),
+        (date(2010, 3, 1), date(2020, 2, 29)),
+        (date(2020, 3, 1), date(2021, 3, 1)),
+    ]
+    assert all(b[0] == a[1] + timedelta(days=1) for a, b in itertools.pairwise(w))
+
+
+def test_holdings_queries_and_validation() -> None:
+    from rpp.data.bquant.downloader import quarter_ends
+
+    text = SPEC_YAML + (
+        "holdings:\n  funds: ['EUNL GY Equity']\n  dates: [2023-06-30, 2023-03-31]\n"
+    )
+    hq = [q for q in build_queries(_spec(text)) if q["dataset"] == "holdings"]
+    assert [q["bql"] for q in hq] == [
+        "get(id()) for(holdings('EUNL GY Equity',dates=2023-03-31))",
+        "get(id()) for(holdings('EUNL GY Equity',dates=2023-06-30))",
+    ]
+    assert (
+        hq[0]["query_id"] == "holdings__eunl-gy-equity__20230331" and hq[0]["field"] == "2023-03-31"
+    )
+    with pytest.raises(ValueError, match="etf_listing"):
+        _spec(SPEC_YAML + "holdings:\n  funds: ['NDDUWI Index']\n  dates: [2023-06-30]\n")
+    assert quarter_ends(date(2023, 2, 1), date(2024, 1, 15)) == [
+        date(2023, 3, 31), date(2023, 6, 30), date(2023, 9, 30), date(2023, 12, 31)
+    ]  # fmt: skip
