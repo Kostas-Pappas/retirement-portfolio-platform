@@ -58,6 +58,14 @@ SPREAD_DAYS = 252
 SECURITY_SUFFIXES = (" Equity", " Corp", " Govt")
 RATE_INDICES = ("ESTRON Index", "EONIA Index")
 TR_FIELD = "tot_return_index_gross_dvds"
+NAV_FIELD = "fund_net_asset_val"
+SPIKE_MULTIPLE = 8.0  # a return this many times the usual move, undone the next period
+SPIKE_WINDOW = 60
+SPIKE_FLOOR = 0.01  # moves under 1% are never flagged (money-market noise)
+MIN_WEEKS = 50  # matched weekly returns in the trailing 52 weeks for closes to qualify
+# Weekly tracking-error budgets by block group (PROVISIONAL, decision D5-05: to be set from
+# clean NAV peers and the block weight once NAV data is downloaded).
+TE_BUDGET = {"equity": 0.08, "fixed_income": 0.02, "real_assets": 0.08}
 MAX_GAP_DAYS = 10  # longest regular closure is ~5 calendar days (Easter, Christmas)
 
 
@@ -114,6 +122,46 @@ class UniverseData:
         if eur is None:
             return pd.Series(dtype=float), f"{sid}: currency {ccy} not convertible"
         return eur, note
+
+    def fund_nav_tr_eur(self, sid: str) -> tuple[pd.Series, str]:
+        """A fund's NAV total return in EUR (decision D5-05): NAV per share with each dividend
+        reinvested at the NAV of the day before its ex-date (the first NAV day on or after it).
+        Rows in an older NAV currency are dropped. A dividend in another currency than the NAV
+        is not reinvested and is named in the note (it would need FX at the ex-date)."""
+        nav = self.series(sid, NAV_FIELD)
+        if nav.empty:
+            return nav, ""
+        notes = []
+        ccy = self.currency(sid, NAV_FIELD)
+        g = self._px.get((sid, NAV_FIELD))
+        if g is not None and "currency" in g:
+            c = g.set_index("value_date")["currency"].dropna().sort_index()
+            older = c[c != ccy]
+            if len(older):
+                cut = older.index.max()
+                nav = nav[nav.index > cut]
+                notes.append(f"{sid}: NAV to {cut.date()} in {older.iloc[-1]} dropped")
+        ret = nav.pct_change()
+        d = self.dividends
+        if len(d) and len(nav) > 1:
+            mine = d[(d["id"] == sid) & d["amount"].notna()]
+            for r in mine.itertuples():
+                ex = pd.Timestamp(r.ex_date)
+                if not (nav.index[0] < ex <= nav.index[-1]):
+                    continue
+                if getattr(r, "currency", None) not in (None, "", ccy):
+                    notes.append(f"{sid}: dividend {ex.date()} in {r.currency} not reinvested")
+                    continue
+                k = int(nav.index.searchsorted(ex))
+                ret.iloc[k] += float(r.amount) / float(nav.iloc[k - 1])
+        tr = (1.0 + ret.fillna(0.0)).cumprod() * float(nav.iloc[0])
+        eur = self.in_eur(tr, ccy)
+        if eur is None:
+            return pd.Series(dtype=float), f"{sid}: NAV currency {ccy} not convertible"
+        return eur, "; ".join(notes)
+
+    def group_budget(self, group: str) -> float:
+        return TE_BUDGET.get(group, TE_BUDGET["equity"])
 
     def cash_index(self, cash_rate: dict[str, Any] | None = None) -> pd.Series:
         """EUR cash growth index from the configured rate splice (decision D5-02)."""
@@ -208,6 +256,12 @@ class BlockHistory:
     # layer -> (weekly correlation, annualised tracking error) of the adjusted proxy against the
     # UCITS fund over the fit window: a wrong proxy or a currency error shows up here.
     fit: dict[str, tuple[float, float]] = field(default_factory=dict)
+    # layer -> drag on consecutive 3-year windows and the latest 3 years (stability check)
+    drag_windows: dict[str, list[tuple[pd.Timestamp, float]]] = field(default_factory=dict)
+    # fund benchmark vs block index (weekly corr, TE) when the history uses the fund's own index
+    basis: tuple[float, float] | None = None
+    # layer -> weekly beta and cumulative active return in each stress window both cover
+    exposure: dict[str, dict[str, float]] = field(default_factory=dict)
 
 
 def block_history(
@@ -217,65 +271,233 @@ def block_history(
     listing: str | None = None,
     cash_rate: dict[str, Any] | None = None,
 ) -> BlockHistory:
-    """Index -> US ETF -> UCITS EUR total-return history of one block, up to ``as_of``.
+    """Index -> US ETF -> UCITS EUR total-return history of one block, up to ``as_of``
+    (decision D5-05: NAV first).
 
-    ``listing`` picks the UCITS fund (default: the block's first candidate)."""
+    ``listing`` picks the UCITS fund (default: the block's first candidate). Layers:
+
+    * ``ucits``: the fund's NAV total return (dividends reinvested on the ex-date), from the end
+      of its last NAV gap of more than ``MAX_GAP_DAYS``;
+    * ``ucits_close``: the fund's exchange-close total return, only before its NAV starts and
+      only from the day its closes qualify (:func:`closes_qualify_from`);
+    * ``us_etf``: the US ETF's exchange-close total return;
+    * ``index``: the fund's own benchmark when the block file names one and it has data (DBXN:
+      iBoxx QW1A), else the block index; the basis between the two is reported.
+
+    Proxy drags are fitted on the first three years the proxy shares with the fund's own series
+    (NAV, else qualified closes) and checked on the later windows (:func:`drag_windows`).
+    """
     notes: list[str] = []
+    cand = next((c for c in block.ucits if c.listing == listing), None)
     if listing is None and block.ucits:
-        listing = block.ucits[0].listing
+        cand = block.ucits[0]
+        listing = cand.listing
     levels: dict[str, pd.Series] = {}
-    if listing:
-        s, n = data.fund_tr_eur(listing)
-        notes += [n] if n else []
-        if len(s):
-            levels["ucits"] = s
+    index_s, index_id = _index_layer(block, cand, data, cash_rate, notes)
+    if len(index_s):
+        levels["index"] = index_s
     if block.us_etf:
         s, n = data.fund_tr_eur(block.us_etf.id)
         notes += [n] if n else []
         if len(s):
             levels["us_etf"] = s
-    if block.index:
-        if block.index.id in RATE_INDICES:
-            s = data.cash_index(cash_rate)
-            notes.append("index layer = EUR cash index (EONIA to 2019-09-30, then EUR STR)")
-        else:
-            ix = data.series(block.index.id, "px_last")
-            ccy = block.index.currency or data.currency(block.index.id, "px_last")
-            if block.hedged_to:
-                notes.append(f"hedged block: index used in {ccy}, hedge carry not modelled")
-                conv: pd.Series | None = ix
-            else:
-                conv = data.in_eur(ix, ccy)
-            if conv is None:
-                notes.append(f"index currency {ccy} not convertible: index layer left out")
-                s = pd.Series(dtype=float)
-            else:
-                s = conv
-        if len(s):
-            levels["index"] = s
-    levels = {k: v[v.index <= as_of] for k, v in levels.items()}
-    for name in ("ucits", "us_etf"):
-        if name in levels:
+    if listing:
+        nav, n = data.fund_nav_tr_eur(listing)
+        notes += [n] if n else []
+        if len(nav):
+            levels["ucits"] = nav
+        close, n = data.fund_tr_eur(listing)
+        notes += [n] if n else []
+        if len(close):
+            levels["ucits_close"] = close
+    levels = {k: v[v.index <= as_of].dropna() for k, v in levels.items()}
+    for name in ("ucits", "ucits_close", "us_etf"):
+        if name in levels and len(levels[name]):
             levels[name], cut = regular_from(levels[name])
             if cut is not None:
-                notes.append(f"{name}: used from {cut.date()}, after its last price gap")
-    levels = {k: v for k, v in levels.items() if len(v.dropna())}
+                notes.append(f"{name}: used from {cut.date()}, after its last gap")
+    if "ucits_close" in levels:
+        closes = levels.pop("ucits_close")
+        nav_start = levels["ucits"].index[0] if len(levels.get("ucits", [])) else None
+        if nav_start is not None:
+            closes = closes[closes.index <= nav_start]
+        ref = levels.get("us_etf", levels.get("index"))
+        if len(closes) > 1 and (nav_start is None or closes.index[0] < nav_start):
+            if ref is None:
+                notes.append("ucits_close: no proxy to qualify the closes against: not used")
+            else:
+                q = closes_qualify_from(closes, ref, data.group_budget(block.group))
+                if q is None:
+                    notes.append("ucits_close: closes never qualify: not used")
+                else:
+                    levels["ucits_close"] = closes[closes.index >= q]
+                    notes.append(f"ucits_close: closes qualify from {q.date()} (no NAV before)")
+        elif nav_start is not None:
+            notes.append(f"ucits: NAV from {nav_start.date()} (no closes used)")
+    levels = {k: v for k, v in levels.items() if len(v) > 1}
     if not levels:
         raise ValueError(f"{block.id}: no data for any layer")
+    fund = levels.get("ucits")
+    if fund is None:
+        fund = levels.get("ucits_close")
     adj: dict[str, Adjustment] = {}
     applied: dict[str, float] = {}
     fit: dict[str, tuple[float, float]] = {}
-    for name in ("us_etf", "index"):
-        if name in levels and "ucits" in levels:
-            t = estimate_tracking(levels[name], levels["ucits"])
+    windows: dict[str, list[tuple[pd.Timestamp, float]]] = {}
+    exposure: dict[str, dict[str, float]] = {}
+    if fund is not None:
+        for name in ("ucits_close", "us_etf", "index"):
+            if name not in levels or levels[name] is fund:
+                continue
+            t = estimate_tracking(levels[name], fund)
             if np.isnan(t):
-                notes.append(f"{name}: under 6 months shared with the UCITS fund, no adjustment")
+                notes.append(f"{name}: under 6 months shared with the fund, no adjustment")
                 t = 0.0
             adj[name] = Adjustment(tracking=t)
             applied[name] = t
-            fit[name] = proxy_fit(levels[name], levels["ucits"])
+            fit[name] = proxy_fit(levels[name], fund)
+            windows[name] = drag_windows(levels[name], fund)
+            exposure[name] = exposure_stats(levels[name], fund, t)
+    basis = None
+    if index_id and block.index and index_id != block.index.id:
+        policy = data.series(block.index.id, "px_last")
+        if len(policy) and "index" in levels:
+            basis = proxy_fit(levels["index"], policy, years=99.0)
+            notes.append(
+                f"index layer = fund benchmark {index_id}; basis vs block index {block.index.id}: "
+                f"weekly corr {basis[0]:.3f}, TE {basis[1]:.2%}/y"
+            )
     out = splice(levels, adj)
-    return BlockHistory(block.id, listing, out, applied, joins(out), notes, fit)
+    return BlockHistory(
+        block.id, listing, out, applied, joins(out), notes, fit, windows, basis, exposure
+    )
+
+
+def _index_layer(
+    block: Block,
+    cand: Any,
+    data: UniverseData,
+    cash_rate: dict[str, Any] | None,
+    notes: list[str],
+) -> tuple[pd.Series, str | None]:
+    if cand is not None and cand.benchmark:
+        own = data.series(cand.benchmark, "px_last")
+        if len(own):
+            conv = data.in_eur(own, data.currency(cand.benchmark, "px_last") or "EUR")
+            if conv is not None and len(conv):
+                return conv, cand.benchmark
+        notes.append(f"fund benchmark {cand.benchmark} has no data: block index used")
+    if not block.index:
+        return pd.Series(dtype=float), None
+    if block.index.id in RATE_INDICES:
+        notes.append("index layer = EUR cash index (EONIA to 2019-09-30, then EUR STR)")
+        return data.cash_index(cash_rate), block.index.id
+    ix = data.series(block.index.id, "px_last")
+    ccy = block.index.currency or data.currency(block.index.id, "px_last")
+    if block.hedged_to:
+        notes.append(f"hedged block: index used in {ccy}, hedge carry not modelled")
+        return ix, block.index.id
+    conv = data.in_eur(ix, ccy)
+    if conv is None:
+        notes.append(f"index currency {ccy} not convertible: index layer left out")
+        return pd.Series(dtype=float), None
+    return conv, block.index.id
+
+
+def _weekly(a: pd.Series, b: pd.Series) -> pd.DataFrame:
+    both = pd.concat([a, b], axis=1, join="inner").dropna()
+    return both.resample("W-FRI").last().dropna().pct_change().dropna()
+
+
+def closes_qualify_from(
+    closes: pd.Series, ref: pd.Series, te_budget: float, months_in_a_row: int = 3
+) -> pd.Timestamp | None:
+    """First day the fund's exchange closes may be used (decision D5-05), or None.
+
+    At each month-end, the trailing 52 weeks must hold at least ``MIN_WEEKS`` matched weekly
+    returns against ``ref`` (the next proxy layer), no suspect reversal (a day or week far
+    larger than usual and undone the next), and a weekly tracking error within ``te_budget``.
+    The closes qualify from the day after the ``months_in_a_row``-th consecutive passing
+    month-end; nothing is back-dated.
+    """
+    wk = _weekly(closes, ref)
+    if wk.empty:
+        return None
+    flags = set(suspect_moves(closes.pct_change()).index)
+    flags |= set(suspect_moves(wk.iloc[:, 0]).index)
+    run = 0
+    for me in pd.date_range(wk.index[0], closes.index[-1], freq="ME"):
+        w = wk[(wk.index > me - pd.Timedelta(weeks=52)) & (wk.index <= me)]
+        bad = any(me - pd.Timedelta(weeks=52) < f <= me for f in flags)
+        te = float((w.iloc[:, 0] - w.iloc[:, 1]).std() * np.sqrt(52)) if len(w) > 1 else np.inf
+        run = run + 1 if (len(w) >= MIN_WEEKS and not bad and te <= te_budget) else 0
+        if run >= months_in_a_row:
+            later = closes.index[closes.index > me]
+            return pd.Timestamp(later[0]) if len(later) else None
+    return None
+
+
+STRESS_WINDOWS = {
+    "2008-09..2009-03": ("2008-09-01", "2009-03-31"),
+    "2011-07..2011-12": ("2011-07-01", "2011-12-31"),
+    "2020-02..2020-04": ("2020-02-15", "2020-04-30"),
+    "2022-01..2022-10": ("2022-01-01", "2022-10-31"),
+}
+
+
+def exposure_stats(proxy: pd.Series, target: pd.Series, drag: float = 0.0) -> dict[str, float]:
+    """Weekly beta of the fund on the proxy over all common history, and the cumulative active
+    return (adjusted proxy minus fund) in each stress window both fully cover."""
+    out: dict[str, float] = {}
+    wk = _weekly(proxy, target)
+    if len(wk) >= 26 and wk.iloc[:, 0].var() > 0:
+        out["beta"] = float(wk.iloc[:, 0].cov(wk.iloc[:, 1]) / wk.iloc[:, 0].var())
+    both = pd.concat([proxy, target], axis=1, join="inner").dropna()
+    for name, (lo, hi) in STRESS_WINDOWS.items():
+        seg = both[(both.index >= lo) & (both.index <= hi)]
+        if len(seg) < 2 or seg.index[0] > pd.Timestamp(lo) + pd.Timedelta(days=7):
+            continue
+        days = (seg.index[-1] - seg.index[0]).days
+        p = seg.iloc[-1, 0] / seg.iloc[0, 0] * (1 - drag) ** (days / 365.25)
+        out[f"stress {name}"] = float(p - seg.iloc[-1, 1] / seg.iloc[0, 1])
+    return out
+
+
+def suspect_moves(ret: pd.Series) -> pd.Series:
+    """Returns that look like bad prints: at least ``SPIKE_FLOOR`` and ``SPIKE_MULTIPLE`` times
+    the usual move, and undone (to within a quarter) by the next return. Flags to investigate,
+    never deleted."""
+    r = ret.dropna()
+    usual = r.abs().rolling(SPIKE_WINDOW, min_periods=20).median().shift(1)
+    nxt = r.shift(-1)
+    big = (r.abs() > SPIKE_MULTIPLE * usual) & (r.abs() >= SPIKE_FLOOR)
+    undone = (np.sign(nxt) == -np.sign(r)) & ((r + nxt).abs() < 0.25 * r.abs())
+    return r[big & undone]
+
+
+def drag_windows(
+    proxy: pd.Series, target: pd.Series, years: int = 3
+) -> list[tuple[pd.Timestamp, float]]:
+    """The proxy's drag against the fund on consecutive, non-overlapping windows of ``years``
+    from their first common day, plus the most recent ``years`` (start day, annual drag)."""
+    both = pd.concat([proxy, target], axis=1, join="inner").dropna()
+    if len(both) < 2:
+        return []
+    out = []
+    lo = both.index[0]
+    while lo + pd.DateOffset(years=years) <= both.index[-1]:
+        seg = both[(both.index >= lo) & (both.index <= lo + pd.DateOffset(years=years))]
+        out.append((pd.Timestamp(lo), estimate_tracking(seg.iloc[:, 0], seg.iloc[:, 1], years)))
+        lo = lo + pd.DateOffset(years=years)
+    last = both[both.index >= both.index[-1] - pd.DateOffset(years=years)]
+    if out and last.index[0] > out[0][0]:
+        out.append(
+            (
+                pd.Timestamp(last.index[0]),
+                estimate_tracking(last.iloc[:, 0], last.iloc[:, 1], years),
+            )
+        )
+    return out
 
 
 def proxy_fit(proxy: pd.Series, target: pd.Series, years: float = 3.0) -> tuple[float, float]:

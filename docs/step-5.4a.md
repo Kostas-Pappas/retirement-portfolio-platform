@@ -47,3 +47,17 @@ Facts verified in BQuant are in the block file and the decision log; the items b
 11. **XMJP AUM** came in JPY in the reference bundle; the spec now requests AUM in EUR, so the next download fixes "AUM unknown".
 12. **Data warnings left in the reference bundle:** US ETF splits missing in Bloomberg's split table (EEM/EPP/EZU/EWJ; the TR index already includes them); SPXS LN `px_last` drops 100× on 2025-12-15 (unit change or split, TR unaffected; matters to the ledger before SPXS is traded); early XEON prints with one-day spikes (2007) listed as suspect days.
 13. **Euro government block history (gate failure above):** use DBXN only from 2011 (or 2009), use EUNH for the block's history, or accept DBXN's 2007–2010 prices as they are.
+
+## NAV first (decision D5-05, 2026-12-21)
+PK separated price quality from benchmark fit after the euro government block failed the correlation check (DBXN's 2007–2010 exchange closes are noisy; BQuant check 5 showed its NAV is clean: weekly correlation 1.000 and TE 0.03%/y against its own iBoxx benchmark QW1A over 2007–2010, while close vs NAV is 0.78 / 3.6%, with a −3.7% bad close on 2008-10-10).
+
+- **Downloader 1.3** adds `fund_net_asset_val` (daily; monthly returned nothing for all 29 funds) and `fund_benchmark_prim`. A candidate may name its own `benchmark` in the block file (DBXN: QW1A Index, DBXP: IBXXEUZ1 Index); the spec downloads it.
+- **Fund layer = NAV total return** (`ucits`): NAV per share with each dividend reinvested at the previous NAV on its ex-date; from the end of the last NAV gap over 10 days.
+- **Exchange closes** (`ucits_close`) are used only before the NAV starts, and only from the day they qualify (`closes_qualify_from`): at a month-end, the trailing 52 weeks hold at least 50 matched weekly returns against the next proxy, no suspect reversal (daily or weekly), and weekly TE within the group budget; three such month-ends in a row; used from the next day, never back-dated. Flags are listed, data is not changed.
+- **Index layer** = the fund's own benchmark when named and available, else the block index; the basis between them (weekly correlation and TE) is reported.
+- **Drag**: fitted on the first three years the proxy shares with the fund's NAV (else qualified closes), then shown on each later three-year window and the latest three years.
+- **Gate**: structure (one layer a day, no join jump, start by 2005-03-01, P0 overlap) and exposure fit (weekly TE of each proxy layer used ≤ budget) decide PASS/FAIL. Warnings, to investigate: suspect reversals in the fund's own prices, weekly correlation < 0.80, beta outside 0.8–1.2, stress-window active return over 3% (2008-09..2009-03, 2011-07..12, 2020-02..04, 2022-01..10), drag on a later window more than 0.5%/y from the fitted one, and basis TE over budget.
+- **TE budgets are PROVISIONAL**: equity 8%, fixed income 2%, real assets 8% a year (weekly; equity proxies close hours apart from Xetra). To be set from clean NAV peers and block weights once a bundle with NAV is downloaded.
+- Results remain retrospective tests of today's implementation (fund choice uses today's scores). Raw closes (option C) and an EUNH/Bloomberg history (option B) are sensitivity runs for later steps.
+
+On the reference bundle c9465ced (no NAV yet), the gate passes 75/75 pass/fail checks with 18 warnings; every fund history currently starts where its closes qualify. A new download with downloader 1.3 is needed for NAV.

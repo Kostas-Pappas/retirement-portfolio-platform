@@ -19,27 +19,36 @@ from rpp.config.models import Workspace
 from rpp.data.pit.access import as_of as pit_as_of
 from rpp.data.pit.access import load_table
 from rpp.universe.etf.build import (
+    SPIKE_FLOOR,
+    SPIKE_MULTIPLE,
+    SPIKE_WINDOW,
     BlockHistory,
     UniverseData,
     block_history,
     holdings_overlap,
     score_candidates,
+    suspect_moves,
 )
 from rpp.universe.etf.registry import Block
 
-SPIKE_MULTIPLE = 8.0  # a return this many times the usual daily move, reversed next day
-SPIKE_WINDOW = 60
-SPIKE_FLOOR = 0.01  # moves under 1% are never listed (money-market noise)
 # Real-data gate (plan for 5.4a): the P0 fund overlaps another MSCI World fund almost fully.
 P0_FUND = "EUNL GY Equity"  # iShares Core MSCI World, IE00B4L5Y983
 P0_TWIN = "XDWD GY Equity"  # Xtrackers MSCI World
 P0_MIN_OVERLAP = 0.95
 HISTORY_START_BY = pd.Timestamp("2005-03-01")  # every block covers the 2005+ window
-# Adjusted proxy vs UCITS fund over the fit window, weekly returns (review of PR 8, m1). A US
-# ETF closes hours after a Xetra fund, so equity proxies show a few % of tracking error from
-# timing alone; a wrong proxy, currency or scale shows as a low correlation.
+# Decision D5-05: three kinds of check, kept apart. FAIL rows decide the gate; WARN rows are
+# listed for investigation and never delete or change data.
+#  - data integrity (WARN): suspect reversals, daily and weekly, in the fund's own layers;
+#  - exposure fit (FAIL): weekly tracking error of each proxy layer used, against the fund, over
+#    the fit window, within the block group's budget (build.TE_BUDGET, PROVISIONAL); beta and
+#    stress-window active return are WARN;
+#  - return level (WARN): the drag on later 3-year windows differs from the fitted one.
+# Weekly correlation under MIN_PROXY_CORR is a WARN only.
 MIN_PROXY_CORR = 0.80
-TE_FLAG = 0.10  # listed in the notes, not a gate failure
+BETA_RANGE = (0.8, 1.2)
+MAX_STRESS_ACTIVE = 0.03  # cumulative active return in one stress window
+MAX_DRAG_SPREAD = 0.005  # per year, between the fitted drag and any later window's
+TE_FLAG = 0.10  # listed in the notes
 
 
 def load_universe_data(ws: Workspace, decision_ts: datetime | None = None) -> UniverseData:
@@ -50,14 +59,8 @@ def load_universe_data(ws: Workspace, decision_ts: datetime | None = None) -> Un
 
 
 def suspect_days(ret: pd.Series) -> pd.Series:
-    """Days whose return looks like a bad print: far larger than the usual move and reversed
-    (to within a quarter) the next day. Returns those days' returns."""
-    r = ret.dropna()
-    usual = r.abs().rolling(SPIKE_WINDOW, min_periods=20).median().shift(1)
-    nxt = r.shift(-1)
-    big = (r.abs() > SPIKE_MULTIPLE * usual) & (r.abs() >= SPIKE_FLOOR)
-    reversed_ = (np.sign(nxt) == -np.sign(r)) & ((r + nxt).abs() < 0.25 * r.abs())
-    return r[big & reversed_]
+    """Days whose return looks like a bad print (see :func:`build.suspect_moves`)."""
+    return suspect_moves(ret)
 
 
 def history_summary(h: BlockHistory) -> dict[str, object]:
@@ -83,6 +86,9 @@ def history_summary(h: BlockHistory) -> dict[str, object]:
         "suspect_days": "; ".join(f"{d.date()} {v:+.2%}" for d, v in spikes.items()),
         "fit_us_etf": _fit_text(h, "us_etf"),
         "fit_index": _fit_text(h, "index"),
+        "drag_windows": "; ".join(
+            f"{k} {d.date()} {v:+.2%}" for k, w in h.drag_windows.items() for d, v in w
+        ),
         "notes": "; ".join(
             [
                 *h.notes,
@@ -111,11 +117,14 @@ class UniverseReport:
     histories: dict[str, BlockHistory]
     summary: pd.DataFrame
     errors: dict[str, str]
-    gate: pd.DataFrame  # check, result, detail
+    gate: (
+        pd.DataFrame
+    )  # check, kind (integrity/exposure/return/structure), severity, result, detail
 
     @property
     def passed(self) -> bool:
-        return not self.errors and bool(self.gate["result"].all())
+        fails = self.gate[(self.gate["severity"] == "fail") & ~self.gate["result"]]
+        return not self.errors and fails.empty
 
     def levels(self) -> pd.DataFrame:
         return pd.DataFrame({k: h.series["level"] for k, h in self.histories.items()})
@@ -135,7 +144,7 @@ def build_report(blocks: list[Block], data: UniverseData, as_of: pd.Timestamp) -
         except ValueError as e:
             errors[b.id] = str(e)
     summary = pd.DataFrame([history_summary(h) for h in hist.values()])
-    gate = gate_checks(hist, overlap)
+    gate = gate_checks(hist, overlap, {b.id: data.group_budget(b.group) for b in blocks})
     return UniverseReport(scores, overlap, odate, hist, summary, errors, gate)
 
 
@@ -157,32 +166,72 @@ def _is_rate(h: BlockHistory) -> bool:
     return any("cash index" in n for n in h.notes)
 
 
-def gate_checks(hist: dict[str, BlockHistory], overlap: pd.DataFrame) -> pd.DataFrame:
+def gate_checks(
+    hist: dict[str, BlockHistory],
+    overlap: pd.DataFrame,
+    budgets: dict[str, float] | None = None,
+) -> pd.DataFrame:
     """Real-data checks of the 5.4a gate (the synthetic ones are unit tests)."""
-    rows: list[tuple[str, bool, str]] = []
+    rows: list[tuple[str, str, str, bool, str]] = []
+
+    def add(check: str, kind: str, severity: str, ok: bool, detail: str) -> None:
+        rows.append((check, kind, severity, bool(ok), detail))
+
     for k, h in hist.items():
         s = h.series
+        used = set(s["layer"])
+        budget = (budgets or {}).get(k, np.inf)
         one = bool(s["layer"].notna().all() and not s.index.duplicated().any())
         jumps = join_jumps(h)
-        rows.append((f"{k}: one layer per day", one, f"{len(s)} days"))
-        rows.append(
-            (f"{k}: no jump at a join", not jumps, "; ".join(jumps) or f"{len(h.joins)} joins")
-        )
-        for layer, (corr, _) in h.fit.items():
+        add(f"{k}: one layer per day", "structure", "fail", one, f"{len(s)} days")
+        add(f"{k}: no jump at a join", "structure", "fail", not jumps,
+            "; ".join(jumps) or f"{len(h.joins)} joins")  # fmt: skip
+        add(f"{k}: starts by {HISTORY_START_BY.date()}", "structure", "fail",
+            s.index[0] <= HISTORY_START_BY, str(s.index[0].date()))  # fmt: skip
+        # Data integrity: the fund's own segments, daily and weekly.
+        own = s[s["layer"].isin(["ucits", "ucits_close"])]
+        flags = suspect_moves(own["ret"])
+        lvl = own["level"]
+        wk = lvl.resample("W-FRI").last().dropna().pct_change().dropna() if len(lvl) else lvl
+        flags = pd.concat([flags, suspect_moves(wk)])
+        add(f"{k}: fund prices without suspect reversals", "integrity", "warn", flags.empty,
+            "; ".join(f"{d.date()} {v:+.2%}" for d, v in flags.items()) or "none")  # fmt: skip
+        for layer, (corr, te) in h.fit.items():
             if layer == "index" and _is_rate(h):
                 continue  # a cash index against a money-market fund: tiny moves, no signal
-            name = f"{k}: {layer} tracks the fund (weekly corr >= {MIN_PROXY_CORR})"
-            rows.append((name, bool(corr >= MIN_PROXY_CORR), f"{corr:.3f}"))
-        rows.append((f"{k}: starts by {HISTORY_START_BY.date()}", s.index[0] <= HISTORY_START_BY,
-                     str(s.index[0].date())))  # fmt: skip
+            if layer not in used:
+                continue  # fitted but never used in the history
+            add(f"{k}: {layer} TE vs fund <= {budget:.1%}/y", "exposure", "fail",
+                te <= budget, f"{te:.2%}")  # fmt: skip
+            add(f"{k}: {layer} weekly corr >= {MIN_PROXY_CORR}", "exposure", "warn",
+                corr >= MIN_PROXY_CORR, f"{corr:.3f}")  # fmt: skip
+            ex = h.exposure.get(layer, {})
+            if "beta" in ex:
+                lo, hi = BETA_RANGE
+                add(f"{k}: {layer} beta in [{lo}, {hi}]", "exposure", "warn",
+                    lo <= ex["beta"] <= hi, f"{ex['beta']:.3f}")  # fmt: skip
+            for name, v in ex.items():
+                if name.startswith("stress"):
+                    add(f"{k}: {layer} {name} active return within {MAX_STRESS_ACTIVE:.0%}",
+                        "exposure", "warn", abs(v) <= MAX_STRESS_ACTIVE, f"{v:+.2%}")  # fmt: skip
+            w = h.drag_windows.get(layer, [])
+            if len(w) > 1:
+                spread = max(abs(v - w[0][1]) for _, v in w[1:] if not np.isnan(v)) if any(
+                    not np.isnan(v) for _, v in w[1:]) else 0.0  # fmt: skip
+                add(f"{k}: {layer} drag stable within {MAX_DRAG_SPREAD:.1%}/y", "return", "warn",
+                    spread <= MAX_DRAG_SPREAD,
+                    "; ".join(f"{d.date()} {v:+.2%}" for d, v in w))  # fmt: skip
+        if h.basis is not None:
+            add(f"{k}: fund benchmark vs block index TE <= {budget:.1%}/y", "exposure", "warn",
+                h.basis[1] <= budget, f"corr {h.basis[0]:.3f}, TE {h.basis[1]:.2%}")  # fmt: skip
     if P0_FUND in overlap.index and P0_TWIN in overlap.index:
         v = float(overlap.loc[P0_FUND, P0_TWIN])
-        rows.append(
-            (f"overlap {P0_FUND} ~ {P0_TWIN} >= {P0_MIN_OVERLAP}", v >= P0_MIN_OVERLAP, f"{v:.3f}")
-        )
+        add(f"overlap {P0_FUND} ~ {P0_TWIN} >= {P0_MIN_OVERLAP}", "structure", "fail",
+            v >= P0_MIN_OVERLAP, f"{v:.3f}")  # fmt: skip
     else:
-        rows.append((f"overlap {P0_FUND} ~ {P0_TWIN}", False, "no common holdings snapshot"))
-    return pd.DataFrame(rows, columns=["check", "result", "detail"])
+        add(f"overlap {P0_FUND} ~ {P0_TWIN}", "structure", "fail", False,
+            "no common holdings snapshot")  # fmt: skip
+    return pd.DataFrame(rows, columns=["check", "kind", "severity", "result", "detail"])
 
 
 def write_report(rep: UniverseReport, out: Path, as_of: pd.Timestamp, source: str) -> Path:
@@ -194,14 +243,15 @@ def write_report(rep: UniverseReport, out: Path, as_of: pd.Timestamp, source: st
     rep.summary.to_csv(out / "block_histories_summary.csv", index=False)
     rep.levels().to_csv(out / "block_histories_levels.csv", index_label="date")
     odate = rep.overlap_date.date() if rep.overlap_date is not None else "none"
-    failed = rep.gate[~rep.gate["result"]]
+    g = rep.gate
+    fails = g[(g["severity"] == "fail") & ~g["result"]]
+    warns = g[(g["severity"] == "warn") & ~g["result"]]
+    n_fail = int((g["severity"] == "fail").sum())
     md = [
         "# ETF universe report (step 5.4a)",
         "",
-        f"**Gate: {'PASS' if rep.passed else 'FAIL'}** ({len(rep.gate) - len(failed)}/"
-        f"{len(rep.gate)} real-data checks pass"
-        + (f"; failing: {', '.join(failed['check'])}" if len(failed) else "")
-        + ")",
+        f"**Gate: {'PASS' if rep.passed else 'FAIL'}** ({n_fail - len(fails)}/{n_fail} "
+        f"pass/fail checks pass; {len(warns)} warnings to investigate)",
         "",
         f"- Source: {source}",
         f"- Prices up to {as_of.date()}; data read point-in-time at report time.",
@@ -222,6 +272,13 @@ def write_report(rep: UniverseReport, out: Path, as_of: pd.Timestamp, source: st
         "",
         _table(rep.summary, SUMMARY_COLS),
     ]
+    for title, rows in (
+        ("Failed checks", fails),
+        ("Warnings (investigate; data unchanged)", warns),
+    ):
+        if len(rows):
+            md += ["", f"## {title}", ""]
+            md += [f"- {r.check}: {r.detail}" for r in rows.itertuples()]
     if rep.errors:
         md += ["", "## Blocks without history", ""]
         md += [f"- {k}: {v}" for k, v in rep.errors.items()]

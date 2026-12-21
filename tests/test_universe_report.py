@@ -84,7 +84,7 @@ def test_gate_fails_on_a_join_jump_a_late_start_and_missing_overlap() -> None:
     joins = pd.DataFrame({"from": ["index"], "to": ["ucits"]}, index=[days[150]])
     h = BlockHistory("EQ", "X", s, {}, joins)
     assert join_jumps(h) == [f"{days[150].date()} +5.00%"]
-    g = gate_checks({"EQ": h}, pd.DataFrame()).set_index("check")["result"]
+    g = gate_checks({"EQ": h}, pd.DataFrame()).set_index("check")["result"]  # no budgets
     assert not g["EQ: no jump at a join"]
     assert not g["EQ: starts by 2005-03-01"]
     assert g["EQ: one layer per day"]
@@ -103,8 +103,10 @@ def test_gate_fails_when_a_proxy_does_not_track_the_fund() -> None:
     s = pd.DataFrame({"ret": idx.pct_change(), "layer": "index", "level": idx / idx.iloc[0]})
     h = BlockHistory("EQ", "X", s, {"index": 0.0}, pd.DataFrame(columns=["from", "to"]),
                      fit={"index": (corr, te)})  # fmt: skip
-    g = gate_checks({"EQ": h}, pd.DataFrame()).set_index("check")["result"]
-    assert not g["EQ: index tracks the fund (weekly corr >= 0.8)"]
+    gate = gate_checks({"EQ": h}, pd.DataFrame(), {"EQ": 0.08}).set_index("check")
+    assert not gate.loc["EQ: index TE vs fund <= 8.0%/y", "result"]
+    assert gate.loc["EQ: index TE vs fund <= 8.0%/y", "severity"] == "fail"
+    assert gate.loc["EQ: index weekly corr >= 0.8", "severity"] == "warn"
 
 
 def test_suspect_days_are_large_moves_reversed_next_day() -> None:
