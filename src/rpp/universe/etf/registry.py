@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,9 @@ class Candidate:
     # The fund's own benchmark when it is not the block index (DBXN tracks iBoxx QW1A, the block
     # index is Bloomberg's): the history is rebuilt from it (decision D5-05).
     benchmark: str | None = None
+    # Suspect-move flags investigated and found genuine (ISO dates): they no longer block the
+    # fund's NAV or closes from qualifying (decision D5-05: flags are investigated, not deleted).
+    cleared: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -71,7 +75,13 @@ def load_blocks(path: Path) -> list[Block]:
                 raise ValueError(f"ISIN {isin} in both {isins[isin]} and {bid}")
             isins[isin] = bid
             bmk = str(c["benchmark"]) if c.get("benchmark") else None
-            cands.append(Candidate(isin, c.get("listing"), str(c.get("label", "")), bmk))
+            cleared = tuple(str(d) for d in c.get("cleared") or ())
+            for d in cleared:
+                try:
+                    date.fromisoformat(d)
+                except ValueError:
+                    raise ValueError(f"block {bid}: cleared flag {d!r} is not a date") from None
+            cands.append(Candidate(isin, c.get("listing"), str(c.get("label", "")), bmk, cleared))
         if not cands:
             raise ValueError(f"block {bid} has no UCITS candidates")
         if b.get("index") is None and b.get("us_etf") is None:

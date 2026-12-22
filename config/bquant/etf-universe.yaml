@@ -296,6 +296,11 @@ securities:
   block: RA_GLOBAL_REITS
   layer: ucits
   expected_isin: IE00B1FZS350
+- id: TENGDNU Index
+  role: index
+  block: RA_GLOBAL_REITS
+  layer: fund_benchmark
+  required: false
 cash_rate:
   day_count: ACT/360
   base:

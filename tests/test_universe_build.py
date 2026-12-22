@@ -10,8 +10,8 @@ from rpp.universe.etf.build import (
     UniverseData,
     block_history,
     candidate_metrics,
-    closes_qualify_from,
     holdings_overlap,
+    qualify_from,
     score_candidates,
 )
 from rpp.universe.etf.registry import Block, Candidate, Layer
@@ -170,9 +170,11 @@ def test_block_history_splices_index_us_etf_ucits_in_eur() -> None:
     assert list(h.joins["to"]) == ["us_etf", "ucits"]
     # A join is dated on the higher layer's first return, the day after the handover day.
     assert h.joins.index[0] == pd.Timestamp("2021-01-04")
-    assert h.joins.index[1] == pd.Timestamp("2023-01-03")
+    # NAV from 2023-01-02; qualifies after 52 weeks and three month-ends (D5-05).
+    assert h.joins.index[1] == pd.Timestamp("2024-03-04")
     assert any("quoted in USD dropped" in n for n in h.notes)
-    assert any("NAV from 2023-01-02 (no closes used)" in n for n in h.notes)
+    assert any("ucits: NAV from 2023-01-02, qualifies from 2024-03-01 against index" in n
+               for n in h.notes)  # fmt: skip
     # Proxies are adjusted to the UCITS fund: everything grows at the UCITS fund's EUR rate.
     yrs = len(s) / 252.0
     assert s["level"].iloc[-1] ** (1 / yrs) == pytest.approx(np.exp(0.068), abs=2e-4)
@@ -181,7 +183,7 @@ def test_block_history_splices_index_us_etf_ucits_in_eur() -> None:
 
 
 def test_block_history_uses_the_cash_index_for_a_rate_block_and_skips_sparse_listings() -> None:
-    days = pd.bdate_range("2019-01-01", "2020-12-31")
+    days = pd.bdate_range("2019-01-01", "2021-12-31")
     rate = pd.concat(
         [
             _px("EONIA Index", "px_last", -0.4, None, days[days <= "2019-09-30"]),
@@ -195,10 +197,12 @@ def test_block_history_uses_the_cash_index_for_a_rate_block_and_skips_sparse_lis
         ucits=(Candidate("LU0000000001", "MM GY Equity"),),
     )  # fmt: skip
     h = block_history(block, UniverseData(rate, pd.DataFrame(), pd.DataFrame(), pd.DataFrame()),
-                      pd.Timestamp("2020-12-31"))  # fmt: skip
-    assert h.joins.index[0] == pd.Timestamp("2020-01-03")  # first UCITS return after handover
-    assert any("ucits: used from 2020-01-02, after its last gap" in n for n in h.notes)
-    s = h.series[h.series.index < "2020-01-02"]
+                      pd.Timestamp("2021-12-31"))  # fmt: skip
+    # NAV from 2020-01-02 (after its gap); 52 weeks, then Dec 2020, Jan and Feb 2021 pass.
+    assert h.joins.index[0] == pd.Timestamp("2021-03-02")  # first UCITS return after handover
+    assert any("ucits: NAV from 2020-01-02 (after its last gap), qualifies from 2021-03-01"
+               in n for n in h.notes)  # fmt: skip
+    s = h.series[h.series.index < "2021-03-01"]
     assert (s["layer"] == "index").all()
     # The cash index accrues the negative rates, and its adjustment to the flat fund offsets them.
     assert h.adjustments["index"] == pytest.approx(-0.5 / 100 * 365 / 360, abs=2e-4)
@@ -259,7 +263,7 @@ def test_nav_first_reinvests_dividends_and_uses_the_funds_own_benchmark() -> Non
     assert h.basis is not None and h.basis[0] > 0.95
     # Noisy closes before the NAV never qualify: index -> NAV, no close layer.
     assert set(h.series["layer"]) == {"index", "ucits"}
-    assert h.joins.index[0] == pd.Timestamp("2010-01-05")
+    assert h.joins.index[0] == pd.Timestamp("2011-03-02")  # NAV qualifies from 2011-03-01
     assert h.adjustments["index"] == pytest.approx(0.0, abs=1e-9)
     assert any("closes never qualify" in n for n in h.notes)
 
@@ -272,15 +276,40 @@ def test_clean_closes_before_the_nav_qualify_only_after_a_year_and_three_month_e
     assert h.joins.index[0] == pd.Timestamp("2009-03-03")
 
 
-def test_closes_qualify_from_refuses_flagged_or_short_windows() -> None:
+def test_qualify_from_refuses_flagged_or_short_windows() -> None:
     days = pd.bdate_range("2010-01-01", "2012-12-31")
     ref = pd.Series(np.cumprod(1 + np.random.default_rng(2).normal(0, 0.003, len(days))), days)
     # First full 52-week window at end-2010, then Jan and Feb 2011: used from 2011-03-01.
-    assert closes_qualify_from(ref * 2, ref, 0.02) == pd.Timestamp("2011-03-01")
-    assert closes_qualify_from(ref[:200] * 2, ref, 0.02) is None  # under 50 weeks
+    assert qualify_from(ref * 2, ref, 0.02)[0] == pd.Timestamp("2011-03-01")
+    assert qualify_from(ref[:200] * 2, ref, 0.02)[0] is None  # under 50 weeks
     noisy = ref * np.exp(np.random.default_rng(5).normal(0, 0.005, len(days)))
-    assert closes_qualify_from(noisy, ref, 0.01) is None  # tracking error over budget
-    assert closes_qualify_from(noisy, ref, 0.10) is not None
+    assert qualify_from(noisy, ref, 0.01)[0] is None  # tracking error over budget
+    assert qualify_from(noisy, ref, 0.10)[0] is not None
+
+
+def test_a_bad_nav_print_delays_qualification_unless_cleared() -> None:
+    """Review M1 (SXRM 2010): a +8% NAV print undone the next day, absent from the proxy."""
+    days = pd.bdate_range("2009-01-01", "2012-12-31")
+    ref = pd.Series(np.cumprod(1 + np.random.default_rng(2).normal(0, 0.003, len(days))), days)
+    nav = ref * 2
+    bad = pd.Timestamp("2010-02-08")
+    nav[bad] *= 1.08
+    q, flags = qualify_from(nav, ref, 0.10)
+    assert list(flags.index) == [bad] and flags[bad] == pytest.approx(0.08, abs=0.01)
+    # The flag blocks every trailing year that holds it: first clean window ends 2011-02-28,
+    # then March and April 2011 pass.
+    assert q == pd.Timestamp("2011-05-02")
+    q_clear, flags_clear = qualify_from(nav, ref, 0.10, cleared={bad})
+    assert flags_clear.empty and q_clear == pd.Timestamp("2010-03-01")
+
+
+def test_a_real_crash_day_moving_fund_and_proxy_is_not_flagged() -> None:
+    days = pd.bdate_range("2019-01-01", "2021-12-31")
+    rets = np.random.default_rng(3).normal(0, 0.003, len(days))
+    crash = days.get_loc(pd.Timestamp("2020-03-16"))
+    rets[crash], rets[crash + 1] = -0.12, 0.10  # a crash and a rebound, both layers
+    ref = pd.Series(np.cumprod(1 + rets), days)
+    assert qualify_from(ref * 3, ref, 0.10)[1].empty
 
 
 def test_usd_dividend_on_a_eur_nav_is_converted_at_the_ex_date_fixing() -> None:

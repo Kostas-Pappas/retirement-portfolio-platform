@@ -195,14 +195,9 @@ def gate_checks(
             "; ".join(jumps) or f"{len(h.joins)} joins")  # fmt: skip
         add(f"{k}: starts by {HISTORY_START_BY.date()}", "structure", "fail",
             s.index[0] <= HISTORY_START_BY, str(s.index[0].date()))  # fmt: skip
-        # Data integrity: the fund's own segments, daily and weekly.
-        own = s[s["layer"].isin(["ucits", "ucits_close"])]
-        flags = suspect_moves(own["ret"])
-        lvl = own["level"]
-        wk = lvl.resample("W-FRI").last().dropna().pct_change().dropna() if len(lvl) else lvl
-        flags = pd.concat([flags, suspect_moves(wk)])
-        add(f"{k}: fund prices without suspect reversals", "integrity", "warn", flags.empty,
-            "; ".join(f"{d.date()} {v:+.2%}" for d, v in flags.items()) or "none")  # fmt: skip
+        # Data integrity: active-return reversals in the fund's own layers (build.qualify_from).
+        add(f"{k}: fund prices without suspect reversals", "integrity", "warn", h.flags.empty,
+            "; ".join(f"{d.date()} {v:+.2%}" for d, v in h.flags.items()) or "none")  # fmt: skip
         for layer, (corr, te) in h.fit.items():
             if layer == "index" and _is_rate(h):
                 continue  # a cash index against a money-market fund: tiny moves, no signal

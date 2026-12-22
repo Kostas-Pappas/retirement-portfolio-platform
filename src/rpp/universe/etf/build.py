@@ -293,6 +293,8 @@ class BlockHistory:
     drag_windows: dict[str, list[tuple[pd.Timestamp, float]]] = field(default_factory=dict)
     # fund benchmark vs block index (weekly corr, TE) when the history uses the fund's own index
     basis: tuple[float, float] | None = None
+    # active-return flags (date -> active return) on the fund's own layers used, not cleared
+    flags: pd.Series = field(default_factory=lambda: pd.Series(dtype=float))
     # layer -> weekly beta and cumulative active return in each stress window both cover
     exposure: dict[str, dict[str, float]] = field(default_factory=dict)
 
@@ -310,9 +312,10 @@ def block_history(
     ``listing`` picks the UCITS fund (default: the block's first candidate). Layers:
 
     * ``ucits``: the fund's NAV total return (dividends reinvested on the ex-date), from the end
-      of its last NAV gap of more than ``MAX_GAP_DAYS``;
-    * ``ucits_close``: the fund's exchange-close total return, only before its NAV starts and
-      only from the day its closes qualify (:func:`closes_qualify_from`);
+      of its last NAV gap of more than ``MAX_GAP_DAYS`` and from the day it qualifies against
+      the next proxy (:func:`qualify_from`, budget of that proxy's type);
+    * ``ucits_close``: the fund's exchange-close total return, only before its NAV is used and
+      only from the day its closes qualify (:func:`qualify_from`, ``ASYNC_TE_BUDGET``);
     * ``us_etf``: the US ETF's exchange-close total return;
     * ``index``: the fund's own benchmark when the block file names one and it has data (DBXN:
       iBoxx QW1A), else the block index; the basis between the two is reported.
@@ -344,31 +347,63 @@ def block_history(
         if len(close):
             levels["ucits_close"] = close
     levels = {k: v[v.index <= as_of].dropna() for k, v in levels.items()}
+    gap_cut: dict[str, pd.Timestamp] = {}
     for name in ("ucits", "ucits_close", "us_etf"):
         if name in levels and len(levels[name]):
             levels[name], cut = regular_from(levels[name])
             if cut is not None:
-                notes.append(f"{name}: used from {cut.date()}, after its last gap")
+                gap_cut[name] = cut
+                if name == "us_etf":
+                    notes.append(f"{name}: used from {cut.date()}, after its last gap")
+    cleared = {pd.Timestamp(d) for d in (cand.cleared if cand is not None else ())}
+    # The fund's NAV and closes are checked against the index layer where there is one: it is
+    # priced at (about) the NAV's close, so a bad print stands out; a US ETF closes hours later,
+    # and real crash days then show as reversals of the active return.
+    ref_layer = "index" if "index" in levels else "us_etf"
+    ref = levels.get(ref_layer)
+    flags: list[pd.Series] = []
+    # The NAV is validated like the closes (decision D5-05): used only from the day it
+    # qualifies against the next proxy, with the proxy type's budget; the proxy covers before.
+    if "ucits" in levels and len(levels["ucits"]) > 1:
+        nav = levels.pop("ucits")
+        if ref is None:
+            levels["ucits"] = nav
+            notes.append("ucits: no proxy to validate the NAV against: used as it is")
+        else:
+            q, fl = qualify_from(nav, ref, te_budget(block.group, ref_layer), cleared)
+            if q is None:
+                notes.append(f"ucits: NAV never qualifies against {ref_layer}: not used")
+            else:
+                levels["ucits"] = nav[nav.index >= q]
+                flags.append(fl[fl.index >= q])
+                gap = " (after its last gap)" if "ucits" in gap_cut else ""
+                notes.append(f"ucits: NAV from {nav.index[0].date()}{gap}, qualifies from "
+                             f"{q.date()} against {ref_layer}")  # fmt: skip
     all_closes = levels.get("ucits_close")
     if "ucits_close" in levels:
         closes = levels.pop("ucits_close")
         nav_start = levels["ucits"].index[0] if len(levels.get("ucits", [])) else None
         if nav_start is not None:
             closes = closes[closes.index <= nav_start]
-        ref_layer = "us_etf" if "us_etf" in levels else "index"
-        ref = levels.get(ref_layer)
         if len(closes) > 1 and (nav_start is None or closes.index[0] < nav_start):
             if ref is None:
                 notes.append("ucits_close: no proxy to qualify the closes against: not used")
             else:
-                q = closes_qualify_from(closes, ref, te_budget(block.group, ref_layer))
+                # Own exchange closes are asynchronous to any proxy: their budget (D5-06).
+                q, fl = qualify_from(closes, ref, ASYNC_TE_BUDGET, cleared)
                 if q is None:
                     notes.append("ucits_close: closes never qualify: not used")
+                elif nav_start is not None and q >= nav_start:
+                    notes.append(f"ucits_close: closes qualify from {q.date()}, not before the "
+                                 "NAV: not used")  # fmt: skip
                 else:
                     levels["ucits_close"] = closes[closes.index >= q]
-                    notes.append(f"ucits_close: closes qualify from {q.date()} (no NAV before)")
+                    flags.append(fl[fl.index >= q])
+                    gap = " (after its last gap)" if "ucits_close" in gap_cut else ""
+                    notes.append(f"ucits_close: closes from {closes.index[0].date()}{gap}, "
+                                 f"qualify from {q.date()} (no NAV before)")  # fmt: skip
         elif nav_start is not None:
-            notes.append(f"ucits: NAV from {nav_start.date()} (no closes used)")
+            notes.append(f"ucits: no closes used before the NAV ({nav_start.date()})")
     levels = {k: v for k, v in levels.items() if len(v) > 1}
     if not levels:
         raise ValueError(f"{block.id}: no data for any layer")
@@ -406,8 +441,9 @@ def block_history(
                 f"weekly corr {basis[0]:.3f}, TE {basis[1]:.2%}/y"
             )
     out = splice(levels, adj)
+    fl_all = pd.concat(flags).sort_index() if flags else pd.Series(dtype=float)
     return BlockHistory(
-        block.id, listing, out, applied, joins(out), notes, fit, windows, basis, exposure
+        block.id, listing, out, applied, joins(out), notes, fit, windows, basis, fl_all, exposure
     )
 
 
@@ -447,32 +483,50 @@ def _weekly(a: pd.Series, b: pd.Series) -> pd.DataFrame:
     return both.resample("W-FRI").last().dropna().pct_change().dropna()
 
 
-def closes_qualify_from(
-    closes: pd.Series, ref: pd.Series, te_budget: float, months_in_a_row: int = 3
-) -> pd.Timestamp | None:
-    """First day the fund's exchange closes may be used (decision D5-05), or None.
+def active_flags(s: pd.Series, ref: pd.Series) -> pd.Series:
+    """Suspect reversals (:func:`suspect_moves`) in the active return of ``s`` against ``ref``,
+    daily on shared days and weekly: a bad print moves the fund but not its proxy, while a real
+    crash day moves both and is not flagged. Date -> active return; flags are listed, never
+    deleted."""
+    both = pd.concat([s, ref], axis=1, join="inner").dropna()
+    r = both.pct_change().dropna()
+    daily = suspect_moves(r.iloc[:, 0] - r.iloc[:, 1])
+    wk = _weekly(s, ref)
+    weekly = suspect_moves(wk.iloc[:, 0] - wk.iloc[:, 1]) if len(wk) else wk.iloc[:, 0]
+    out = pd.concat([daily, weekly])
+    return out[~out.index.duplicated()].sort_index()
+
+
+def qualify_from(
+    s: pd.Series,
+    ref: pd.Series,
+    te_budget: float,
+    cleared: set[pd.Timestamp] | None = None,
+    months_in_a_row: int = 3,
+) -> tuple[pd.Timestamp | None, pd.Series]:
+    """First day the fund's NAV or exchange closes ``s`` may be used (decision D5-05), or None,
+    and the active-return flags found (:func:`active_flags`, less the ``cleared`` dates).
 
     At each month-end, the trailing 52 weeks must hold at least ``MIN_WEEKS`` matched weekly
-    returns against ``ref`` (the next proxy layer), no suspect reversal (a day or week far
-    larger than usual and undone the next), and a weekly tracking error within ``te_budget``.
-    The closes qualify from the day after the ``months_in_a_row``-th consecutive passing
-    month-end; nothing is back-dated.
+    returns against ``ref`` (the next proxy layer), no flag, and a weekly tracking error within
+    ``te_budget``. ``s`` qualifies from the day after the ``months_in_a_row``-th consecutive
+    passing month-end; nothing is back-dated.
     """
-    wk = _weekly(closes, ref)
+    wk = _weekly(s, ref)
     if wk.empty:
-        return None
-    flags = set(suspect_moves(closes.pct_change()).index)
-    flags |= set(suspect_moves(wk.iloc[:, 0]).index)
+        return None, pd.Series(dtype=float)
+    flags = active_flags(s, ref)
+    flags = flags[~flags.index.isin(list(cleared or ()))]
     run = 0
-    for me in pd.date_range(wk.index[0], closes.index[-1], freq="ME"):
+    for me in pd.date_range(wk.index[0], s.index[-1], freq="ME"):
         w = wk[(wk.index > me - pd.Timedelta(weeks=52)) & (wk.index <= me)]
-        bad = any(me - pd.Timedelta(weeks=52) < f <= me for f in flags)
+        bad = any(me - pd.Timedelta(weeks=52) < f <= me for f in flags.index)
         te = float((w.iloc[:, 0] - w.iloc[:, 1]).std() * np.sqrt(52)) if len(w) > 1 else np.inf
         run = run + 1 if (len(w) >= MIN_WEEKS and not bad and te <= te_budget) else 0
         if run >= months_in_a_row:
-            later = closes.index[closes.index > me]
-            return pd.Timestamp(later[0]) if len(later) else None
-    return None
+            later = s.index[s.index > me]
+            return (pd.Timestamp(later[0]) if len(later) else None), flags
+    return None, flags
 
 
 STRESS_WINDOWS = {

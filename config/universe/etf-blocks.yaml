@@ -154,4 +154,4 @@ blocks:
     index: {id: "TRNGLU Index", label: "FTSE EPRA Nareit Developed Net TR USD"}
     us_etf: {id: "REET US Equity", label: "iShares Global REIT ETF"}
     ucits:
-      - {isin: IE00B1FZS350, listing: "IQQ6 GY Equity", label: "iShares Developed Markets Property Yield (Dist)"}
+      - {isin: IE00B1FZS350, listing: "IQQ6 GY Equity", label: "iShares Developed Markets Property Yield (Dist)", benchmark: "TENGDNU Index"}  # FTSE EPRA Nareit Dev Dividend+ (fund_benchmark_prim, check 5)
