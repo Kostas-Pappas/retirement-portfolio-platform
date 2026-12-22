@@ -8,9 +8,11 @@ Conventions (each is an assumption written down, not a guess hidden in code):
 * Levels are converted to EUR with ``EURUSD Curncy`` (USD per EUR) on the same date, carrying the
   last known fixing over a missing day. Other currencies (e.g. JPY AUM) are not converted: the
   value is left missing and the report says so.
-* Tracking difference compares the fund's ``tot_return_index_gross_dvds`` with its block index's
-  ``px_last``, both in EUR, over the last three years (annualised). It is not computed when the
-  index is a rate (money market), or when the block is currency-hedged but the index is not.
+* Tracking difference compares the fund's NAV total return (else its
+  ``tot_return_index_gross_dvds``) with the index it tracks: its own benchmark when the block file
+  names one, else the block index; both in EUR, over the last three years (annualised). It is
+  not computed against a rate index (money market), or for a currency-hedged block with an
+  unhedged index.
 * ``accumulating`` = no dividend in the dividends table for the last three years.
 * ``spread_bps`` = median of (ask - bid) / mid over the last 252 days with both quotes.
 * ``ucits`` = Bloomberg ``fund_euro_direct_ucits`` is "Yes". ``kid`` is ASSUMED true for every
@@ -126,8 +128,9 @@ class UniverseData:
     def fund_nav_tr_eur(self, sid: str) -> tuple[pd.Series, str]:
         """A fund's NAV total return in EUR (decision D5-05): NAV per share with each dividend
         reinvested at the NAV of the day before its ex-date (the first NAV day on or after it).
-        Rows in an older NAV currency are dropped. A dividend in another currency than the NAV
-        is not reinvested and is named in the note (it would need FX at the ex-date)."""
+        Rows in an older NAV currency are dropped. A dividend in the other of EUR/USD is
+        converted at the last EURUSD fixing on or before the ex-date; any other currency is not
+        reinvested and is named in the note."""
         nav = self.series(sid, NAV_FIELD)
         if nav.empty:
             return nav, ""
@@ -149,11 +152,20 @@ class UniverseData:
                 ex = pd.Timestamp(r.ex_date)
                 if not (nav.index[0] < ex <= nav.index[-1]):
                     continue
-                if getattr(r, "currency", None) not in (None, "", ccy):
-                    notes.append(f"{sid}: dividend {ex.date()} in {r.currency} not reinvested")
-                    continue
                 k = int(nav.index.searchsorted(ex))
-                ret.iloc[k] += float(r.amount) / float(nav.iloc[k - 1])
+                amount = float(r.amount)
+                dccy = getattr(r, "currency", None)
+                if dccy not in (None, "", ccy):
+                    # e.g. IQQ6: EUR NAV, USD distributions. EURUSD = USD per EUR, at the last
+                    # fixing on or before the ex-date.
+                    fx = self.series(FX_ID, "px_last")
+                    fx = fx[fx.index <= ex]
+                    if {dccy, ccy} != {"EUR", "USD"} or fx.empty:
+                        notes.append(f"{sid}: dividend {ex.date()} in {dccy} not reinvested")
+                        continue
+                    rate = float(fx.iloc[-1])
+                    amount = amount / rate if dccy == "USD" else amount * rate
+                ret.iloc[k] += amount / float(nav.iloc[k - 1])
         tr = (1.0 + ret.fillna(0.0)).cumprod() * float(nav.iloc[0])
         eur = self.in_eur(tr, ccy)
         if eur is None:
@@ -213,11 +225,22 @@ def candidate_metrics(blocks: list[Block], data: UniverseData, as_of: pd.Timesta
                 else:
                     aum_eur = float(conv.iloc[-1])
             td = np.nan
-            if idx_eur is not None and not idx_eur.empty:
-                tr = data.series(sid, "tot_return_index_gross_dvds")
-                tr_eur = data.in_eur(tr[tr.index <= as_of], data.currency(sid, "px_last"))
-                if tr_eur is not None:
-                    td = tracking_difference(tr_eur, idx_eur, TD_YEARS)
+            ref_eur = idx_eur
+            if c.benchmark:  # a fund is measured against the index it tracks (D5-05)
+                own = data.series(c.benchmark, "px_last")
+                conv_own = data.in_eur(
+                    own[own.index <= as_of], data.currency(c.benchmark, "px_last") or "EUR"
+                )
+                if conv_own is not None and len(conv_own):
+                    ref_eur = conv_own
+                    notes.append(f"TD vs own benchmark {c.benchmark}")
+            if ref_eur is not None and not ref_eur.empty:
+                fund_tr, _ = data.fund_nav_tr_eur(sid)  # NAV first (D5-05), else closes
+                if fund_tr.empty:
+                    tr = data.series(sid, "tot_return_index_gross_dvds")
+                    fund_tr = data.in_eur(tr[tr.index <= as_of], data.currency(sid, "px_last"))
+                if fund_tr is not None and len(fund_tr):
+                    td = tracking_difference(fund_tr[fund_tr.index <= as_of], ref_eur, TD_YEARS)
                 if np.isnan(td):
                     notes.append(f"under {TD_YEARS:g}y of common fund/index history")
             rows.append(
@@ -316,6 +339,7 @@ def block_history(
             levels[name], cut = regular_from(levels[name])
             if cut is not None:
                 notes.append(f"{name}: used from {cut.date()}, after its last gap")
+    all_closes = levels.get("ucits_close")
     if "ucits_close" in levels:
         closes = levels.pop("ucits_close")
         nav_start = levels["ucits"].index[0] if len(levels.get("ucits", [])) else None
@@ -349,15 +373,18 @@ def block_history(
         for name in ("ucits_close", "us_etf", "index"):
             if name not in levels or levels[name] is fund:
                 continue
-            t = estimate_tracking(levels[name], fund)
+            # The fund's closes are measured against its NAV over all the days they share, not
+            # only up to the NAV start where the close layer ends.
+            proxy = all_closes if name == "ucits_close" and all_closes is not None else levels[name]
+            t = estimate_tracking(proxy, fund)
             if np.isnan(t):
                 notes.append(f"{name}: under 6 months shared with the fund, no adjustment")
                 t = 0.0
             adj[name] = Adjustment(tracking=t)
             applied[name] = t
-            fit[name] = proxy_fit(levels[name], fund)
-            windows[name] = drag_windows(levels[name], fund)
-            exposure[name] = exposure_stats(levels[name], fund, t)
+            fit[name] = proxy_fit(proxy, fund)
+            windows[name] = drag_windows(proxy, fund)
+            exposure[name] = exposure_stats(proxy, fund, t)
     basis = None
     if index_id and block.index and index_id != block.index.id:
         policy = data.series(block.index.id, "px_last")

@@ -139,6 +139,8 @@ def build_report(blocks: list[Block], data: UniverseData, as_of: pd.Timestamp) -
     for b in blocks:
         best = scores[(scores["block"] == b.id) & (scores["rank"] == 1)]
         listing = str(best["listing"].iloc[0]) if len(best) else None
+        if b.implementation:  # PK's choice outranks the score (e.g. DBXN, decision D5-05)
+            listing = b.implementation
         try:
             hist[b.id] = block_history(b, data, as_of, listing)
         except ValueError as e:
@@ -201,8 +203,12 @@ def gate_checks(
                 continue  # a cash index against a money-market fund: tiny moves, no signal
             if layer not in used:
                 continue  # fitted but never used in the history
-            add(f"{k}: {layer} TE vs fund <= {budget:.1%}/y", "exposure", "fail",
-                te <= budget, f"{te:.2%}")  # fmt: skip
+            if np.isnan(te):  # under 26 shared weeks: nothing to measure, say so
+                add(f"{k}: {layer} TE vs fund measurable", "exposure", "warn", False,
+                    "under 26 shared weeks")  # fmt: skip
+            else:
+                add(f"{k}: {layer} TE vs fund <= {budget:.1%}/y", "exposure", "fail",
+                    te <= budget, f"{te:.2%}")  # fmt: skip
             add(f"{k}: {layer} weekly corr >= {MIN_PROXY_CORR}", "exposure", "warn",
                 corr >= MIN_PROXY_CORR, f"{corr:.3f}")  # fmt: skip
             ex = h.exposure.get(layer, {})
@@ -255,8 +261,9 @@ def write_report(rep: UniverseReport, out: Path, as_of: pd.Timestamp, source: st
         "",
         f"- Source: {source}",
         f"- Prices up to {as_of.date()}; data read point-in-time at report time.",
-        "- Block history: the top-ranked eligible fund, else the block's first candidate; "
-        "proxies adjusted to it (see block_histories_summary.csv).",
+        "- Block history: the block's chosen implementation fund where the block file names one "
+        "(PK decisions), else the top-ranked eligible fund, else the first candidate; proxies "
+        "adjusted to it (see block_histories_summary.csv).",
         "",
         "## Candidates",
         "",

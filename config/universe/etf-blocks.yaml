@@ -81,6 +81,7 @@ blocks:
     label: "EUR government, all maturities"
     index: {id: "LEATTREU Index", label: "Bloomberg Euro Treasury TR EUR"}
     us_etf: null
+    implementation: "DBXN GY Equity"  # PK decision D5-05 (2026-12-21), not the score
     ucits:
       - {isin: IE00B4WXJJ64, listing: "EUNH GY Equity", label: "iShares Core Euro Govt Bond (Dist)"}
       - {isin: LU0290355717, listing: "DBXN GY Equity", label: "Xtrackers II Eurozone Government Bond 1C",

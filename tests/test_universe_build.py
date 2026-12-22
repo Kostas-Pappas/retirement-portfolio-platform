@@ -281,3 +281,29 @@ def test_closes_qualify_from_refuses_flagged_or_short_windows() -> None:
     noisy = ref * np.exp(np.random.default_rng(5).normal(0, 0.005, len(days)))
     assert closes_qualify_from(noisy, ref, 0.01) is None  # tracking error over budget
     assert closes_qualify_from(noisy, ref, 0.10) is not None
+
+
+def test_usd_dividend_on_a_eur_nav_is_converted_at_the_ex_date_fixing() -> None:
+    base = _nav_first_data()
+    div_day = pd.Timestamp("2012-06-01")
+    fx = _px("EURUSD Curncy", "px_last", 1.25, "USD", pd.bdate_range("2005-01-03", "2014-12-31"))
+    usd = pd.DataFrame(
+        {"id": ["F GY Equity"], "ex_date": [div_day], "amount": [1.25], "currency": ["USD"]}
+    )
+    data = UniverseData(pd.concat([base.prices, fx]), pd.DataFrame(), usd, pd.DataFrame())
+    eur_tr, _ = base.fund_nav_tr_eur("F GY Equity")
+    usd_tr, note = data.fund_nav_tr_eur("F GY Equity")
+    assert note == ""  # 1.25 USD at 1.25 USD per EUR = the same 1.0 EUR dividend
+    pd.testing.assert_series_equal(usd_tr, eur_tr, rtol=1e-12)
+    jpy = usd.assign(currency="JPY")
+    _, note = UniverseData(data.prices, pd.DataFrame(), jpy, pd.DataFrame()).fund_nav_tr_eur(
+        "F GY Equity"
+    )
+    assert "in JPY not reinvested" in note
+
+
+def test_tracking_difference_is_measured_against_the_funds_own_benchmark() -> None:
+    m = candidate_metrics([NAV_BLOCK], _nav_first_data(), pd.Timestamp("2014-12-31"))
+    row = m.iloc[0]
+    assert "TD vs own benchmark OWN Index" in row["notes"]
+    assert row["tracking_difference_3y"] == pytest.approx(0.0, abs=1e-9)  # NAV = 0.5 x own

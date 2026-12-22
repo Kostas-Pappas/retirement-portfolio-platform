@@ -115,3 +115,14 @@ def test_suspect_days_are_large_moves_reversed_next_day() -> None:
     r.iloc[80] = 0.03  # big move, not reversed
     r.iloc[90], r.iloc[91] = 0.005, -0.005  # reversed but under the 1% floor
     assert list(suspect_days(r).index) == [r.index[70]]
+
+
+def test_a_chosen_implementation_fund_outranks_the_score() -> None:
+    from dataclasses import replace
+
+    pinned = [replace(BLOCKS[0], implementation="XDWD GY Equity")]
+    h = build_report(pinned, _data(), pd.Timestamp("2025-12-31")).histories["EQ"]
+    assert h.listing == "XDWD GY Equity"  # no prices in this fixture: index layer only
+    assert set(h.series["layer"]) == {"index"}
+    rep = build_report(BLOCKS, _data(), pd.Timestamp("2025-12-31"))
+    assert rep.histories["EQ"].listing == "EUNL GY Equity"
