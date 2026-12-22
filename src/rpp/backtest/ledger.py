@@ -27,7 +27,7 @@ Conventions (see docs/step-5.3.md):
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
@@ -113,30 +113,58 @@ class MarketData:
         px["value_date"] = pd.to_datetime(px["value_date"]).dt.date
         px["_avail"] = pd.to_datetime(px["available_at"], utc=True)
         px = px.sort_values(["value_date", "ingested_at"], kind="stable")
+        # Some Xetra lines (e.g. SXR8 GY) carry early history quoted in USD and later in EUR
+        # (BQuant check 3, 2026-12-21). A close counts for an instrument only in the instrument's
+        # own (configured) currency, so no later data decides which closes are usable.
+        ccy = px["currency"] if "currency" in px.columns else pd.Series(None, index=px.index)
+        px["_ccy"] = ccy.where(ccy.notna() & ccy.ne(""))
         self._px = px
         self._by_id = {str(k): g.reset_index(drop=True) for k, g in px.groupby("id")}
         self._div = dividends if dividends is not None else pd.DataFrame()
         self._spl = splits if splits is not None else pd.DataFrame()
 
-    def calendar(self, start: date, end: date, ids: Iterable[str]) -> list[date]:
-        """Business days in [start, end] on which any of ``ids`` has a close."""
-        d = self._px[self._px["id"].isin(list(ids))]["value_date"]
-        return sorted({x for x in d if start <= x <= end})
+    def calendar(
+        self,
+        start: date,
+        end: date,
+        ids: Iterable[str],
+        currencies: Mapping[str, str] | None = None,
+    ) -> list[date]:
+        """Business days in [start, end] on which any of ``ids`` has a close (in its currency
+        from ``currencies``, when given)."""
+        px = self._px[self._px["id"].isin(list(ids))]
+        if currencies:
+            want = px["id"].map(currencies)
+            px = px[px["_ccy"].isna() | want.isna() | px["_ccy"].eq(want)]
+        return sorted({x for x in px["value_date"] if start <= x <= end})
 
-    def last_close(self, sid: str, d: date, known_at: datetime) -> tuple[date, float]:
-        """The latest close on or before ``d`` known at ``known_at`` (latest vintage)."""
+    def last_close(
+        self, sid: str, d: date, known_at: datetime, currency: str | None = None
+    ) -> tuple[date, float]:
+        """The latest close on or before ``d`` known at ``known_at`` (latest vintage); with
+        ``currency``, closes quoted in another currency are not used."""
         g = self._by_id.get(sid)
         if g is not None:
             ok = (g["value_date"] <= d) & (g["_avail"] <= pd.Timestamp(known_at))
+            if currency is not None:
+                ok &= g["_ccy"].isna() | g["_ccy"].eq(currency)
             if ok.any():
                 last = g[ok].iloc[-1]  # sorted by value_date, then ingested_at
                 return last["value_date"], float(last["value"])
         raise LookupError(f"no close for {sid} on or before {d} known at {known_at.isoformat()}")
 
-    def close(self, sid: str, d: date, known_at: datetime, *, max_stale_days: int = 0) -> float:
+    def close(
+        self,
+        sid: str,
+        d: date,
+        known_at: datetime,
+        *,
+        max_stale_days: int = 0,
+        currency: str | None = None,
+    ) -> float:
         """Close of ``d``; with ``max_stale_days`` > 0 the last close up to that many calendar
         days earlier (the market was shut, e.g. a US holiday on a Xetra day)."""
-        when, value = self.last_close(sid, d, known_at)
+        when, value = self.last_close(sid, d, known_at, currency)
         if (d - when).days > max_stale_days:
             raise LookupError(f"no close for {sid} on {d} (last {when}) known at {known_at}")
         return value
@@ -275,7 +303,7 @@ class Ledger:
     def _trade(self, o: Trade, k: datetime) -> None:
         inst = self._inst[o.instrument]
         try:
-            self.market.close(inst.id, o.date, k)  # the listing must trade that day
+            self.market.close(inst.id, o.date, k, currency=inst.currency)  # must trade that day
         except LookupError:
             raise ValueError(f"{o.date}: {inst.id} has no close that day; cannot trade") from None
         sell = o.units < 0
@@ -333,7 +361,9 @@ class Ledger:
             units = self._units(inst.id)
             row[f"units_{inst.id}"] = units
             if units > UNIT_EPS:
-                close = self.market.close(inst.id, d, k, max_stale_days=MAX_STALE_DAYS)
+                close = self.market.close(
+                    inst.id, d, k, max_stale_days=MAX_STALE_DAYS, currency=inst.currency
+                )
                 pos += units * close / (fx if inst.currency == "USD" else 1)
         rec = sum(
             (r.gross - r.withholding) / (fx if r.currency == "USD" else 1) for r in self.receivables
@@ -352,7 +382,7 @@ class Ledger:
         by_day: dict[date, list[Order]] = {}
         for o in orders:
             by_day.setdefault(o.date, []).append(o)
-        days = self.market.calendar(start, end, ids)
+        days = self.market.calendar(start, end, ids, {i.id: i.currency for i in self.instruments})
         missing = sorted(set(by_day) - set(days))
         if missing:
             raise ValueError(f"orders on days without prices: {missing}")

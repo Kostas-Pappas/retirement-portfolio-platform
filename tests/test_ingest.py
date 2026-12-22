@@ -14,8 +14,9 @@ from rpp.config.models import Workspace
 from rpp.data.bquant.downloader import DownloadSpec, run_download
 from rpp.data.ingest.pipeline import AlreadyIngestedError, ingest_bundle, ingested_bundles
 from rpp.data.pit import as_of, load_table
+from rpp.data.validate.issues import Issue
 from rpp.storage.snapshot import create_snapshot, restore_snapshot
-from rpp.storage.workspace import open_reader, open_writer
+from rpp.storage.workspace import init_workspace, open_reader, open_writer
 
 
 def _bundle(tmp_path: Path, fake: FakeBql | None = None, name: str = "dl") -> Path:
@@ -441,3 +442,153 @@ def test_blank_bql_currency_is_missing_not_a_mismatch(ws: Workspace, tmp_path: P
     assert res.accepted and "currency_mismatch" not in _rules(_report(res.run_dir))
     px = load_table(ws, "prices")
     assert px.loc[px["id"] == "ESTRON Index", "currency"].isna().all()
+
+
+def test_chunked_download_ingests_like_one_query(ws: Workspace, tmp_path: Path) -> None:
+    text = SPEC_YAML.replace(
+        "price_ca_adj: RAW", "price_ca_adj: RAW\nmax_years_per_query: 1\nmax_ids_per_query: 2"
+    ).replace("end: 2023-12-29", "end: 2024-06-28")
+    spec = DownloadSpec.from_yaml_text(text)
+    res = ingest_bundle(ws, run_download(FakeBql(), spec, tmp_path / "dl", log=lambda _m: None))
+    assert res.accepted, _report(res.run_dir)["issues"]
+    px = load_table(ws, "prices")
+    last = px[(px["id"] == "EUNL GY Equity") & (px["field"] == "px_last")]
+    assert len(last) == len(pd.bdate_range("2023-01-02", "2024-06-28"))
+    assert not last.duplicated("value_date").any()
+
+
+def test_holdings_are_ingested_point_in_time(ws: Workspace, tmp_path: Path) -> None:
+    text = SPEC_YAML + (
+        "holdings:\n  funds: ['EUNL GY Equity']\n  dates: [2022-12-31, 2023-03-31, 2023-06-30]\n"
+    )
+    spec = DownloadSpec.from_yaml_text(text)
+    fake = FakeBql(no_holdings={"2022-12-31"})
+    res = ingest_bundle(ws, run_download(fake, spec, tmp_path / "dl", log=lambda _m: None))
+    assert res.accepted, _report(res.run_dir)["issues"]
+    sev = {i["rule"]: i["severity"] for i in _report(res.run_dir)["issues"]}
+    assert sev.get("holdings_unavailable") == "info" and "query_failed" not in sev
+    h = load_table(ws, "holdings")
+    q1 = h[pd.to_datetime(h["as_of_date"]) == pd.Timestamp("2023-03-31")]
+    # MSFT listed twice (30 + 5) is summed; cash and the short future are kept as returned.
+    w = q1.set_index("security")["weight"]
+    assert w["MSFT US Equity"] == pytest.approx(0.35) and w["ESZ6 Index"] == pytest.approx(-0.01)
+    assert w.sum() == pytest.approx(1.0) and len(q1) == 5
+    assert (pd.to_datetime(q1["report_date"]) == pd.Timestamp("2023-03-28")).all()
+    assert set(h["available_at_source"]) == {"rule:snapshot_plus_30d"}
+    seen = as_of(h, "holdings", datetime(2023, 7, 15, tzinfo=UTC))
+    assert set(pd.to_datetime(seen["as_of_date"])) == {pd.Timestamp("2023-03-31")}
+    seen = as_of(h, "holdings", datetime(2023, 8, 1, tzinfo=UTC))
+    assert set(pd.to_datetime(seen["as_of_date"])) == {
+        pd.Timestamp("2023-03-31"), pd.Timestamp("2023-06-30")
+    }  # fmt: skip
+
+
+def test_early_history_in_another_currency_warns_latest_mismatch_rejects(
+    ws: Workspace, tmp_path: Path
+) -> None:
+    # SXR8 GY (check 3, 2026-12-21): early closes quoted in USD, later ones in EUR.
+    def early_usd(d: pd.DataFrame) -> pd.DataFrame:
+        d = d.copy()
+        d.loc[
+            (d.index == "EUNL GY Equity") & (pd.to_datetime(d["DATE"]).dt.month <= 2), "CURRENCY"
+        ] = "USD"
+        return d
+
+    res = ingest_bundle(ws, _bundle(tmp_path, _tweak("px_last", early_usd), name="a"))
+    rules = _rules(_report(res.run_dir))
+    assert res.accepted and "currency_history" in rules and "currency_mismatch" not in rules
+
+    def late_usd(d: pd.DataFrame) -> pd.DataFrame:
+        d = d.copy()
+        d.loc[
+            (d.index == "EUNL GY Equity") & (pd.to_datetime(d["DATE"]).dt.month == 12), "CURRENCY"
+        ] = "USD"
+        return d
+
+    res = ingest_bundle(ws, _bundle(tmp_path, _tweak("px_last", late_usd), name="b"))
+    assert not res.accepted and "currency_mismatch" in _rules(_report(res.run_dir))
+
+
+def test_rebased_total_return_windows_are_chained(tmp_path: Path) -> None:
+    # Bloomberg restarts tot_return_index_gross_dvds at the price on each request's first day
+    # (real bundle 2026-12-21). Split into 1-year windows, the chained series must match a
+    # single-query download's daily returns exactly.
+    def tr(text: str, name: str) -> pd.Series:
+        w = init_workspace(tmp_path / f"ws-{name}")
+        spec = DownloadSpec.from_yaml_text(text)
+        res = ingest_bundle(w, run_download(FakeBql(), spec, tmp_path / name, log=lambda _m: None))
+        assert res.accepted, _report(res.run_dir)["issues"]
+        assert "tr_vs_price_unexplained" not in _rules(_report(res.run_dir))
+        px = load_table(w, "prices")
+        s = px[(px["id"] == "EUNL GY Equity") & (px["field"] == "tot_return_index_gross_dvds")]
+        return s.set_index(pd.to_datetime(s["value_date"]))["value"].sort_index()
+
+    base = SPEC_YAML.replace("start: 2023-01-02", "start: 2021-01-04")
+    one = tr(base, "one")
+    split = tr(
+        base.replace("price_ca_adj: RAW", "price_ca_adj: RAW\nmax_years_per_query: 1"), "split"
+    )
+    assert split.index.equals(one.index) and not split.index.duplicated().any()
+    pd.testing.assert_series_equal(split.pct_change(), one.pct_change(), rtol=1e-9)
+
+
+def test_window_without_shared_day_is_dropped_not_misplaced() -> None:
+    from rpp.data.ingest.normalize import _chain_rebased
+
+    def part(q: str, days: list[str], vals: list[float]) -> pd.DataFrame:
+        return pd.DataFrame(
+            {"id": "X", "field": "tot_return_index_gross_dvds",
+             "value_date": pd.to_datetime(days), "value": vals, "_part": q}
+        )  # fmt: skip
+
+    issues: list[Issue] = []
+    out = _chain_rebased(
+        [
+            part("a", ["2024-01-02", "2024-01-03"], [100.0, 110.0]),
+            part("b", ["2024-01-03", "2024-01-04"], [50.0, 55.0]),  # shares 01-03: x2.2
+            part("c", ["2024-02-01"], [7.0]),  # shares nothing: dropped
+        ],
+        issues,
+    )
+    got = pd.concat(out).set_index("value_date")["value"]
+    assert list(got) == [100.0, 110.0, pytest.approx(121.0)]
+    assert [i.rule for i in issues] == ["chain_gap"]
+
+
+def test_rebased_total_return_keeps_its_level_across_bundles_with_other_starts(
+    ws: Workspace, tmp_path: Path
+) -> None:
+    # A TR index that grows faster than the price (a distributing fund) restarts at the price on
+    # each bundle's first day. A later bundle with another start must not "revise" the stored
+    # levels or make the latest view jump where its data starts (review of PR 8, M1).
+    def bundle(start: str, name: str) -> Path:
+        text = SPEC_YAML.replace("start: 2023-01-02", f"start: {start}")
+        return run_download(FakeBql(), DownloadSpec.from_yaml_text(text), tmp_path / name,
+                            log=lambda _m: None)  # fmt: skip
+
+    def tr(df: pd.DataFrame) -> pd.Series:
+        s = df[(df["id"] == "EUNL GY Equity") & (df["field"] == "tot_return_index_gross_dvds")]
+        return s.set_index(pd.to_datetime(s["value_date"]))["value"].sort_index()
+
+    first = ingest_bundle(ws, bundle("2023-01-02", "a"))
+    stored = tr(load_table(ws, "prices"))
+    res = ingest_bundle(ws, bundle("2023-06-01", "b"))
+    assert res.accepted, _report(res.run_dir)["issues"]
+    revs = [i for i in _report(res.run_dir)["issues"] if i["rule"] == "revision"]
+    assert not [i for i in revs if "tot_return" in i["message"]], revs
+    latest = tr(as_of(load_table(ws, "prices"), "prices", datetime(2100, 1, 1, tzinfo=UTC)))
+    pd.testing.assert_series_equal(latest, stored, check_names=False, rtol=1e-9)
+    assert first.accepted
+
+
+def test_rebased_series_with_no_day_in_common_with_the_store_is_refused(
+    ws: Workspace, tmp_path: Path
+) -> None:
+    a = SPEC_YAML.replace("start: 2023-01-02", "start: 2021-01-04").replace(
+        "end: 2023-12-29", "end: 2021-12-31"
+    )
+    ingest_bundle(ws, run_download(FakeBql(), DownloadSpec.from_yaml_text(a), tmp_path / "a",
+                                   log=lambda _m: None))  # fmt: skip
+    res = ingest_bundle(ws, _bundle(tmp_path, name="b"))
+    assert not res.accepted
+    assert "rebased_no_common_day" in _rules(_report(res.run_dir))

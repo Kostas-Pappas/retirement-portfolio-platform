@@ -1,0 +1,115 @@
+"""Step 5.4a universe report: gate checks, suspect prices and the written files."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from rpp.universe.etf.build import BlockHistory, UniverseData, proxy_fit
+from rpp.universe.etf.registry import Block, Candidate, Layer
+from rpp.universe.etf.report import (
+    build_report,
+    gate_checks,
+    join_jumps,
+    suspect_days,
+    write_report,
+)
+
+DAYS = pd.bdate_range("2005-01-03", "2025-12-31")
+
+
+def _px(sid: str, fld: str, v: np.ndarray, ccy: str | None, days: pd.DatetimeIndex) -> pd.DataFrame:
+    return pd.DataFrame({"id": sid, "field": fld, "value_date": days, "value": v, "currency": ccy})
+
+
+def _data() -> UniverseData:
+    rng = np.random.default_rng(7)
+    idx = 100 * np.cumprod(1 + rng.normal(0.0003, 0.01, len(DAYS)))
+    fd = DAYS[DAYS >= "2012-01-02"]
+    fund = idx[DAYS.get_indexer(fd)] / idx[DAYS.get_loc(fd[0])] * 50
+    hold = pd.DataFrame(
+        {
+            "fund": ["EUNL GY Equity"] * 2 + ["XDWD GY Equity"] * 2,
+            "as_of_date": pd.Timestamp("2024-12-31"),
+            "security": ["A US Equity", "B US Equity"] * 2,
+            "position_type": "",
+            "weight": [0.6, 0.4, 0.58, 0.42],
+        }
+    )
+    prices = pd.concat(
+        [
+            _px("IDX Index", "px_last", idx, "EUR", DAYS),
+            _px("EUNL GY Equity", "px_last", fund, "EUR", fd),
+            _px("EUNL GY Equity", "tot_return_index_gross_dvds", fund, "EUR", fd),
+        ]
+    )
+    ref = pd.DataFrame(
+        [("EUNL GY Equity", "fund_expense_ratio", "0.2")], columns=["id", "field", "value"]
+    )
+    return UniverseData(prices, ref, pd.DataFrame(), hold)
+
+
+BLOCKS = [
+    Block(id="EQ", group="equity", label="", index=Layer("IDX Index"), us_etf=None,
+          ucits=(Candidate("IE00B4L5Y983", "EUNL GY Equity"),
+                 Candidate("IE00BJ0KDQ92", "XDWD GY Equity")))
+]  # fmt: skip
+
+
+def test_report_passes_the_gate_and_writes_its_files(tmp_path: Path) -> None:
+    rep = build_report(BLOCKS, _data(), pd.Timestamp("2025-12-31"))
+    assert rep.passed, rep.gate
+    assert rep.histories["EQ"].listing == "EUNL GY Equity"  # XDWD has no data: first candidate
+    assert rep.overlap.loc["EUNL GY Equity", "XDWD GY Equity"] == pytest.approx(0.98)
+    out = tmp_path / "rep"
+    path = write_report(rep, out, pd.Timestamp("2025-12-31"), "test")
+    assert "**Gate: PASS**" in path.read_text(encoding="utf-8")
+    names = {"scores.csv", "overlap.csv", "block_histories_summary.csv",
+             "block_histories_levels.csv", "gate_checks.csv", "universe_report.md"}  # fmt: skip
+    assert {p.name for p in out.iterdir()} == names
+    with pytest.raises(FileExistsError):
+        write_report(rep, out, pd.Timestamp("2025-12-31"), "test")
+
+
+def test_gate_fails_on_a_join_jump_a_late_start_and_missing_overlap() -> None:
+    days = pd.bdate_range("2010-01-01", periods=200)
+    ret = pd.Series(0.001, index=days)
+    ret.iloc[0] = np.nan
+    ret.iloc[150] = 0.05  # the join day jumps
+    layer = ["index"] * 150 + ["ucits"] * 50
+    s = pd.DataFrame({"ret": ret, "layer": layer, "level": (1 + ret.fillna(0)).cumprod()})
+    joins = pd.DataFrame({"from": ["index"], "to": ["ucits"]}, index=[days[150]])
+    h = BlockHistory("EQ", "X", s, {}, joins)
+    assert join_jumps(h) == [f"{days[150].date()} +5.00%"]
+    g = gate_checks({"EQ": h}, pd.DataFrame()).set_index("check")["result"]
+    assert not g["EQ: no jump at a join"]
+    assert not g["EQ: starts by 2005-03-01"]
+    assert g["EQ: one layer per day"]
+    assert not g.filter(like="overlap").any()
+
+
+def test_gate_fails_when_a_proxy_does_not_track_the_fund() -> None:
+    rng = np.random.default_rng(3)
+    days = pd.bdate_range("2005-01-03", "2012-12-31")
+    idx = pd.Series(100 * np.cumprod(1 + rng.normal(0, 0.01, len(days))), index=days)
+    other = pd.Series(50 * np.cumprod(1 + rng.normal(0, 0.01, len(days))), index=days)
+    fund = other[other.index >= "2009-01-02"]  # the fund follows something else
+    corr, te = proxy_fit(idx, fund)
+    assert abs(corr) < 0.3 and te > 0.15
+    assert proxy_fit(idx, idx[idx.index >= "2009-01-02"] * 2)[0] == pytest.approx(1.0)
+    s = pd.DataFrame({"ret": idx.pct_change(), "layer": "index", "level": idx / idx.iloc[0]})
+    h = BlockHistory("EQ", "X", s, {"index": 0.0}, pd.DataFrame(columns=["from", "to"]),
+                     fit={"index": (corr, te)})  # fmt: skip
+    g = gate_checks({"EQ": h}, pd.DataFrame()).set_index("check")["result"]
+    assert not g["EQ: index tracks the fund (weekly corr >= 0.8)"]
+
+
+def test_suspect_days_are_large_moves_reversed_next_day() -> None:
+    r = pd.Series(np.tile([0.001, -0.001], 50), index=pd.bdate_range("2020-01-01", periods=100))
+    r.iloc[70], r.iloc[71] = 0.03, -0.029  # bad print, reversed
+    r.iloc[80] = 0.03  # big move, not reversed
+    r.iloc[90], r.iloc[91] = 0.005, -0.005  # reversed but under the 1% floor
+    assert list(suspect_days(r).index) == [r.index[70]]

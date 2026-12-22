@@ -30,7 +30,7 @@ import pandas as pd
 
 from rpp.config.models import Workspace
 from rpp.data.bundle import MANIFEST_NAME, Bundle, BundleError, open_bundle, safe_extract_zip
-from rpp.data.ingest.normalize import Canonical, IngestRules, normalize
+from rpp.data.ingest.normalize import REBASED_FIELDS, Canonical, IngestRules, normalize
 from rpp.data.pit.access import INGEST_KIND, load_table
 from rpp.data.validate.issues import Issue, Severity
 from rpp.data.validate.report import report_json, report_markdown
@@ -76,6 +76,8 @@ def ingest_bundle(
         if not has_critical(issues):
             created = pd.Timestamp(bundle.manifest["created_at"])
             created = created.tz_localize("UTC") if created.tzinfo is None else created
+            issues += _align_rebased(ws, canon)
+        if not has_critical(issues):
             issues += _revisions(ws, canon, created)
         return _publish(ws, bundle, bundle.bundle_id, canon, issues, rules, th)
 
@@ -123,6 +125,55 @@ def _differs(new: pd.Series, old: pd.Series) -> pd.Series:
         both_nan = n.isna() & o.isna()
         return ~both_nan & ~((n - o).abs() <= 1e-9 * o.abs().clip(lower=1))
     return new.astype(str).where(new.notna(), "<NA>") != old.astype(str).where(old.notna(), "<NA>")
+
+
+def _align_rebased(ws: Workspace, canon: Canonical) -> list[Issue]:
+    """Put rebased fields (a TR index) on the level of the data already stored.
+
+    A bundle's TR index is chained from its own first day (Bloomberg restarts it at the price on
+    each request's first day), so its level depends on the bundle's start date. Before revisions
+    are checked, each id's series is scaled so that, on the last day it shares with the latest
+    stored vintage (both values present), it equals the stored value. Only then does a changed
+    value mean a real change in the returns. A series that shares no day with the stored one
+    cannot be placed: the bundle is refused (re-download from a date inside the stored range).
+    """
+    px = canon.prices
+    if px.empty or not px["field"].isin(REBASED_FIELDS).any():
+        return []
+    old = load_table(ws, "prices")
+    if old.empty:
+        return []
+    old = old[old["field"].isin(REBASED_FIELDS)]
+    old = old.sort_values("ingested_at", kind="stable").drop_duplicates(
+        ["id", "field", "value_date"], keep="last"
+    )
+    old = old.assign(value_date=pd.to_datetime(old["value_date"]))
+    out: list[Issue] = []
+    new_dates = pd.to_datetime(px["value_date"])
+    for (sid, fld), g in old.groupby(["id", "field"]):
+        mask = (px["id"] == sid) & (px["field"] == fld)
+        if not mask.any():
+            continue
+        new = pd.Series(px.loc[mask, "value"].to_numpy(float), index=new_dates[mask].to_numpy())
+        ref = pd.Series(g["value"].to_numpy(float), index=g["value_date"].to_numpy())
+        both = pd.concat([new, ref], axis=1, join="inner", keys=["n", "o"]).dropna()
+        both = both[(both["n"] != 0) & (both["o"] != 0)].sort_index()
+        if both.empty:
+            out.append(
+                Issue(
+                    "rebased_no_common_day",
+                    Severity.CRITICAL,
+                    f"{fld} shares no day with the stored series "
+                    f"({ref.index.min().date()}..{ref.index.max().date()}), so its level cannot "
+                    "be placed: re-download from a date inside the stored range",
+                    id=str(sid),
+                    count=int(mask.sum()),
+                )
+            )
+            continue
+        factor = float(both["o"].iloc[-1] / both["n"].iloc[-1])
+        px.loc[mask, "value"] = px.loc[mask, "value"] * factor
+    return out
 
 
 def _revisions(ws: Workspace, canon: Canonical, bundle_created: pd.Timestamp) -> list[Issue]:

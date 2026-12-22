@@ -1,0 +1,204 @@
+"""Step 5.4a candidate metrics, scores and overlap on a small hand-made market."""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from rpp.universe.etf.build import (
+    UniverseData,
+    block_history,
+    candidate_metrics,
+    holdings_overlap,
+    score_candidates,
+)
+from rpp.universe.etf.registry import Block, Candidate, Layer
+
+DAYS = pd.bdate_range("2020-01-01", "2025-12-31")
+AS_OF = pd.Timestamp("2025-12-31")
+
+
+def _px(
+    sid: str, fld: str, values: np.ndarray | float, ccy: str | None, days: pd.DatetimeIndex = DAYS
+) -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "id": sid,
+            "field": fld,
+            "value_date": days,
+            "value": np.broadcast_to(values, len(days)),
+            "currency": ccy,
+        }
+    )
+
+
+def _data(holdings: pd.DataFrame | None = None) -> UniverseData:
+    t = np.arange(len(DAYS)) / 252.0
+    idx_usd = 100 * np.exp(0.08 * t)  # index in USD
+    fx = 1.10 * np.exp(0.01 * t)  # EURUSD: USD per EUR, so the index earns 7%/y in EUR
+    fund_a = 50 * np.exp(0.068 * t)  # EUR fund lagging the EUR index by ~0.2%/y
+    prices = pd.concat(
+        [
+            _px("IDX Index", "px_last", idx_usd, None),
+            _px("EURUSD Curncy", "px_last", fx, "USD"),
+            _px("A GY Equity", "px_last", fund_a, "EUR"),
+            _px("A GY Equity", "tot_return_index_gross_dvds", fund_a, "EUR"),
+            _px("A GY Equity", "px_bid", fund_a * 0.9995, "EUR"),
+            _px("A GY Equity", "px_ask", fund_a * 1.0005, "EUR"),
+            _px("A GY Equity", "fund_total_assets", 2e9, "EUR"),
+            # B: two years of history only, quoted in USD, AUM in JPY
+            _px("B LN Equity", "px_last", 10.0, "USD", DAYS[-500:]),
+            _px("B LN Equity", "tot_return_index_gross_dvds", 10.0, "USD", DAYS[-500:]),
+            _px("B LN Equity", "fund_total_assets", 1e12, "JPY", DAYS[-500:]),
+        ]
+    )
+    ref = pd.DataFrame(
+        [
+            ("IDX Index", "crncy", "USD"),
+            ("A GY Equity", "fund_expense_ratio", "0.2"),
+            ("A GY Equity", "fund_euro_direct_ucits", "Yes"),
+            ("B LN Equity", "fund_expense_ratio", "0.1"),
+            ("B LN Equity", "fund_euro_direct_ucits", "Yes"),
+        ],
+        columns=["id", "field", "value"],
+    )
+    divs = pd.DataFrame({"id": ["B LN Equity"], "ex_date": [pd.Timestamp("2025-06-02")]})
+    return UniverseData(prices, ref, divs, holdings if holdings is not None else pd.DataFrame())
+
+
+BLOCK = Block(
+    id="EQ", group="equity", label="", index=Layer("IDX Index"), us_etf=None,
+    ucits=(Candidate("IE0000000001", "A GY Equity"), Candidate("IE0000000002", "B LN Equity")),
+)  # fmt: skip
+
+
+def test_metrics_convert_to_eur_and_follow_the_stated_conventions() -> None:
+    m = candidate_metrics([BLOCK], _data(), AS_OF).set_index("listing")
+    a, b = m.loc["A GY Equity"], m.loc["B LN Equity"]
+    # A: 6.8% vs the index's 7% in EUR (8% USD less 1% EUR appreciation, continuously compounded)
+    expected = np.exp(0.068) - np.exp(0.07)
+    assert a["tracking_difference_3y"] == pytest.approx(expected, abs=2e-4)
+    assert a["ter"] == pytest.approx(0.002) and a["aum_eur"] == 2e9 and a["accumulating"] == 1.0
+    assert a["spread_bps"] == pytest.approx(10.0, rel=1e-6) and a["ucits"] and a["kid"]
+    assert a["history_years"] == pytest.approx(6.0, abs=0.01)
+    # B: under 3 years with the index, JPY AUM not converted, a dividend in the last 3 years
+    assert np.isnan(b["tracking_difference_3y"]) and np.isnan(b["aum_eur"])
+    assert b["accumulating"] == 0.0 and "JPY" in b["notes"] and "under 3y" in b["notes"]
+
+
+def test_scores_rank_eligible_funds_and_explain_failures() -> None:
+    s = score_candidates([BLOCK], _data(), AS_OF).set_index("listing")
+    assert s.loc["A GY Equity", "eligible"] and s.loc["A GY Equity", "rank"] == 1
+    reasons = s.loc["B LN Equity", "fail_reasons"]
+    assert reasons == "AUM unknown; history 1.9y < 3y"
+
+
+def test_index_layer_currency_overrides_bloomberg() -> None:
+    blk = Block(
+        id="G", group="real_assets", label="", index=Layer("IDX Index", currency="XAU"),
+        us_etf=None, ucits=(Candidate("IE0000000001", "A GY Equity"),),
+    )  # fmt: skip
+    m = candidate_metrics([blk], _data(), AS_OF)
+    assert "index currency XAU not convertible" in m.loc[0, "notes"]
+
+
+def test_overlap_uses_latest_snapshot_with_usable_weights() -> None:
+    def snap(fund: str, d: str, w: list[float]) -> pd.DataFrame:
+        secs = ["X US Equity", "Y US Equity", "EUR Curncy"]
+        return pd.DataFrame(
+            {"fund": fund, "as_of_date": pd.Timestamp(d), "security": secs, "weight": w}
+        )
+
+    h = pd.concat(
+        [
+            snap("A GY Equity", "2024-12-31", [0.5, 0.4, 0.1]),
+            snap("B LN Equity", "2024-12-31", [0.2, 0.8, 0.0]),
+            snap("A GY Equity", "2025-12-31", [0.6, 0.3, 0.1]),
+            snap("B LN Equity", "2025-12-31", [0.0, 0.0, 0.0]),  # weights missing (seen for XMJP)
+        ]
+    )
+    m, d = holdings_overlap(_data(h), ["A GY Equity", "B LN Equity"], AS_OF)
+    assert d == pd.Timestamp("2024-12-31")
+    # cash line dropped, weights renormalised: A = (5/9, 4/9), B = (0.2, 0.8)
+    assert m.loc["A GY Equity", "B LN Equity"] == pytest.approx(0.2 + 4 / 9)
+
+
+TR = "tot_return_index_gross_dvds"
+
+
+def _hist_data() -> UniverseData:
+    """Index from 2020 (USD), US ETF from 2021 (USD), UCITS from 2023 (EUR) after an early
+    sparse listing in 2022 and a 2022 stretch quoted in USD."""
+    t = np.arange(len(DAYS)) / 252.0
+    idx = 100 * np.exp(0.08 * t)
+    fx = 1.10 * np.exp(0.01 * t)
+    etf_days = DAYS[DAYS >= "2021-01-01"]
+    ucits_days = DAYS[DAYS >= "2023-01-02"]
+    sparse = DAYS[(DAYS >= "2022-03-01") & (DAYS < "2022-12-01")][::15]  # a price every 3 weeks
+    pos = DAYS.get_indexer
+    etf = 30 * np.exp(0.079 * t[pos(etf_days)])  # USD, 0.1%/y below the index
+    ucits_eur = 50 * np.exp(0.068 * t[pos(ucits_days)])  # EUR, ~0.2%/y below the EUR index
+    prices = pd.concat(
+        [
+            _px("IDX Index", "px_last", idx, None),
+            _px("EURUSD Curncy", "px_last", fx, "USD"),
+            _px("ETF US Equity", "px_last", etf, "USD", etf_days),
+            _px("ETF US Equity", "tot_return_index_gross_dvds", etf, "USD", etf_days),
+            _px("A GY Equity", "px_last", 999.0, "USD", sparse),  # old USD quotes: dropped
+            _px("A GY Equity", "tot_return_index_gross_dvds", 999.0, None, sparse),
+            _px("A GY Equity", "px_last", ucits_eur, "EUR", ucits_days),
+            _px("A GY Equity", "tot_return_index_gross_dvds", ucits_eur, None, ucits_days),
+        ]
+    )
+    ref = pd.DataFrame([("IDX Index", "crncy", "USD")], columns=["id", "field", "value"])
+    return UniverseData(prices, ref, pd.DataFrame(), pd.DataFrame())
+
+
+def test_block_history_splices_index_us_etf_ucits_in_eur() -> None:
+    block = Block(
+        id="EQ", group="equity", label="", index=Layer("IDX Index"),
+        us_etf=Layer("ETF US Equity"), ucits=(Candidate("IE0000000001", "A GY Equity"),),
+    )  # fmt: skip
+    h = block_history(block, _hist_data(), AS_OF)
+    s = h.series
+    assert h.listing == "A GY Equity"
+    assert s.index[0] == DAYS[0] and s.index[-1] == AS_OF
+    assert list(h.joins["to"]) == ["us_etf", "ucits"]
+    # A join is dated on the higher layer's first return, the day after the handover day.
+    assert h.joins.index[0] == pd.Timestamp("2021-01-04")
+    assert h.joins.index[1] == pd.Timestamp("2023-01-03")
+    assert any("quoted in USD dropped" in n for n in h.notes)
+    # Proxies are adjusted to the UCITS fund: everything grows at the UCITS fund's EUR rate.
+    yrs = len(s) / 252.0
+    assert s["level"].iloc[-1] ** (1 / yrs) == pytest.approx(np.exp(0.068), abs=2e-4)
+    assert h.adjustments["index"] == pytest.approx(1 - np.exp(0.068 - 0.07), abs=2e-4)
+    assert s["ret"].dropna().abs().max() < 0.01  # no jump at either join
+
+
+def test_block_history_uses_the_cash_index_for_a_rate_block_and_skips_sparse_listings() -> None:
+    days = pd.bdate_range("2019-01-01", "2020-12-31")
+    rate = pd.concat(
+        [
+            _px("EONIA Index", "px_last", -0.4, None, days[days <= "2019-09-30"]),
+            _px("ESTRON Index", "px_last", -0.5, None, days[days >= "2019-10-01"]),
+            _px("MM GY Equity", "px_last", 100.0, "EUR", days[:3]),  # sparse early prints
+            _px("MM GY Equity", "tot_return_index_gross_dvds", 100.0, "EUR", days[:3]),
+            _px("MM GY Equity", "px_last", 99.0, "EUR", days[days >= "2020-01-02"]),
+            _px("MM GY Equity", TR, 99.0, "EUR", days[days >= "2020-01-02"]),
+        ]
+    )  # fmt: skip
+    block = Block(
+        id="MM", group="fixed_income", label="", index=Layer("ESTRON Index"), us_etf=None,
+        ucits=(Candidate("LU0000000001", "MM GY Equity"),),
+    )  # fmt: skip
+    h = block_history(block, UniverseData(rate, pd.DataFrame(), pd.DataFrame(), pd.DataFrame()),
+                      pd.Timestamp("2020-12-31"))  # fmt: skip
+    assert h.joins.index[0] == pd.Timestamp("2020-01-03")  # first UCITS return after handover
+    assert any("after its last price gap" in n for n in h.notes)
+    s = h.series[h.series.index < "2020-01-02"]
+    assert (s["layer"] == "index").all()
+    # The cash index accrues the negative rates, and its adjustment to the flat fund offsets them.
+    assert h.adjustments["index"] == pytest.approx(-0.5 / 100 * 365 / 360, abs=2e-4)
+    # EONIA at -0.4% leaves +0.1%/y after that adjustment: a few millionths a day, no jumps.
+    assert s["ret"].dropna().abs().max() < 1e-5

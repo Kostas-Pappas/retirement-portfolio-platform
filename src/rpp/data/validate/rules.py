@@ -211,17 +211,29 @@ def _identity(spec: dict[str, Any], ref: pd.DataFrame, px: pd.DataFrame) -> list
                 )
             )
         if got_ccy:
-            series_ccy = set(
-                px.loc[
-                    (px["id"] == sid) & px["field"].isin(POSITIVE_FIELDS[:3]), "currency"
-                ].dropna()
-            )
-            if series_ccy - {got_ccy}:
+            rows = px[(px["id"] == sid) & px["field"].isin(POSITIVE_FIELDS[:3])]
+            rows = rows[rows["currency"].notna()].sort_values("value_date", kind="stable")
+            series_ccy = set(rows["currency"])
+            latest = set(rows.groupby("field")["currency"].last())
+            if latest - {got_ccy}:
                 out.append(
                     Issue(
                         "currency_mismatch",
                         Severity.CRITICAL,
-                        f"price currency {sorted(series_ccy)} differs from reference {got_ccy}",
+                        f"latest price currency {sorted(latest)} differs from reference {got_ccy}",
+                        id=sid,
+                    )
+                )
+            elif series_ccy - {got_ccy}:
+                # Early history quoted in another currency (seen for SXR8/SXRV/SXR1 GY): kept
+                # as returned with its own currency; the ledger only uses current-currency closes.
+                old = rows[rows["currency"] != got_ccy]["value_date"]
+                out.append(
+                    Issue(
+                        "currency_history",
+                        Severity.WARNING,
+                        f"{len(old)} price rows up to {pd.Timestamp(old.max()).date()} are in "
+                        f"{sorted(series_ccy - {got_ccy})}, later rows in {got_ccy}",
                         id=sid,
                     )
                 )
