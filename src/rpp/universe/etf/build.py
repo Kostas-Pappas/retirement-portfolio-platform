@@ -65,9 +65,22 @@ SPIKE_MULTIPLE = 8.0  # a return this many times the usual move, undone the next
 SPIKE_WINDOW = 60
 SPIKE_FLOOR = 0.01  # moves under 1% are never flagged (money-market noise)
 MIN_WEEKS = 50  # matched weekly returns in the trailing 52 weeks for closes to qualify
-# Weekly tracking-error budgets by block group (PROVISIONAL, decision D5-05: to be set from
-# clean NAV peers and the block weight once NAV data is downloaded).
-TE_BUDGET = {"equity": 0.08, "fixed_income": 0.02, "real_assets": 0.08}
+# Weekly tracking-error budgets by proxy type (PK decision D5-06, 2026-12-22, from the NAV
+# bundle bd1d93f1). An index is priced at the same close as the fund's NAV, so its budget is
+# tight; a US ETF (and a fund's own exchange closes) close hours apart from the NAV, so time
+# zones alone give 4.7-8.2% (Eurozone, Japan, Pacific, EM, gold) and the budget is wide. A wrong
+# US ETF is then caught by the correlation and drag-stability warnings.
+INDEX_TE_BUDGET = {"equity": 0.025, "fixed_income": 0.01, "real_assets": 0.025}
+ASYNC_TE_BUDGET = 0.10  # us_etf and ucits_close
+
+
+def te_budget(group: str, layer: str) -> float:
+    """Weekly tracking-error budget for a proxy ``layer`` of a block in ``group``."""
+    if layer == "index":
+        return INDEX_TE_BUDGET.get(group, INDEX_TE_BUDGET["equity"])
+    return ASYNC_TE_BUDGET
+
+
 MAX_GAP_DAYS = 10  # longest regular closure is ~5 calendar days (Easter, Christmas)
 
 
@@ -171,9 +184,6 @@ class UniverseData:
         if eur is None:
             return pd.Series(dtype=float), f"{sid}: NAV currency {ccy} not convertible"
         return eur, "; ".join(notes)
-
-    def group_budget(self, group: str) -> float:
-        return TE_BUDGET.get(group, TE_BUDGET["equity"])
 
     def cash_index(self, cash_rate: dict[str, Any] | None = None) -> pd.Series:
         """EUR cash growth index from the configured rate splice (decision D5-02)."""
@@ -345,12 +355,13 @@ def block_history(
         nav_start = levels["ucits"].index[0] if len(levels.get("ucits", [])) else None
         if nav_start is not None:
             closes = closes[closes.index <= nav_start]
-        ref = levels.get("us_etf", levels.get("index"))
+        ref_layer = "us_etf" if "us_etf" in levels else "index"
+        ref = levels.get(ref_layer)
         if len(closes) > 1 and (nav_start is None or closes.index[0] < nav_start):
             if ref is None:
                 notes.append("ucits_close: no proxy to qualify the closes against: not used")
             else:
-                q = closes_qualify_from(closes, ref, data.group_budget(block.group))
+                q = closes_qualify_from(closes, ref, te_budget(block.group, ref_layer))
                 if q is None:
                     notes.append("ucits_close: closes never qualify: not used")
                 else:

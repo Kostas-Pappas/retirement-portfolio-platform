@@ -28,6 +28,7 @@ from rpp.universe.etf.build import (
     holdings_overlap,
     score_candidates,
     suspect_moves,
+    te_budget,
 )
 from rpp.universe.etf.registry import Block
 
@@ -40,7 +41,7 @@ HISTORY_START_BY = pd.Timestamp("2005-03-01")  # every block covers the 2005+ wi
 # listed for investigation and never delete or change data.
 #  - data integrity (WARN): suspect reversals, daily and weekly, in the fund's own layers;
 #  - exposure fit (FAIL): weekly tracking error of each proxy layer used, against the fund, over
-#    the fit window, within the block group's budget (build.TE_BUDGET, PROVISIONAL); beta and
+#    the fit window, within its budget by proxy type (build.te_budget, decision D5-06); beta and
 #    stress-window active return are WARN;
 #  - return level (WARN): the drag on later 3-year windows differs from the fitted one.
 # Weekly correlation under MIN_PROXY_CORR is a WARN only.
@@ -146,7 +147,7 @@ def build_report(blocks: list[Block], data: UniverseData, as_of: pd.Timestamp) -
         except ValueError as e:
             errors[b.id] = str(e)
     summary = pd.DataFrame([history_summary(h) for h in hist.values()])
-    gate = gate_checks(hist, overlap, {b.id: data.group_budget(b.group) for b in blocks})
+    gate = gate_checks(hist, overlap, {b.id: b.group for b in blocks})
     return UniverseReport(scores, overlap, odate, hist, summary, errors, gate)
 
 
@@ -171,7 +172,7 @@ def _is_rate(h: BlockHistory) -> bool:
 def gate_checks(
     hist: dict[str, BlockHistory],
     overlap: pd.DataFrame,
-    budgets: dict[str, float] | None = None,
+    groups: dict[str, str] | None = None,
 ) -> pd.DataFrame:
     """Real-data checks of the 5.4a gate (the synthetic ones are unit tests)."""
     rows: list[tuple[str, str, str, bool, str]] = []
@@ -182,7 +183,11 @@ def gate_checks(
     for k, h in hist.items():
         s = h.series
         used = set(s["layer"])
-        budget = (budgets or {}).get(k, np.inf)
+        group = (groups or {}).get(k)
+
+        def budget_for(layer: str, group: str | None = group) -> float:
+            return te_budget(group, layer) if group else np.inf
+
         one = bool(s["layer"].notna().all() and not s.index.duplicated().any())
         jumps = join_jumps(h)
         add(f"{k}: one layer per day", "structure", "fail", one, f"{len(s)} days")
@@ -207,6 +212,7 @@ def gate_checks(
                 add(f"{k}: {layer} TE vs fund measurable", "exposure", "warn", False,
                     "under 26 shared weeks")  # fmt: skip
             else:
+                budget = budget_for(layer)
                 add(f"{k}: {layer} TE vs fund <= {budget:.1%}/y", "exposure", "fail",
                     te <= budget, f"{te:.2%}")  # fmt: skip
             add(f"{k}: {layer} weekly corr >= {MIN_PROXY_CORR}", "exposure", "warn",
@@ -228,6 +234,7 @@ def gate_checks(
                     spread <= MAX_DRAG_SPREAD,
                     "; ".join(f"{d.date()} {v:+.2%}" for d, v in w))  # fmt: skip
         if h.basis is not None:
+            budget = budget_for("index")
             add(f"{k}: fund benchmark vs block index TE <= {budget:.1%}/y", "exposure", "warn",
                 h.basis[1] <= budget, f"corr {h.basis[0]:.3f}, TE {h.basis[1]:.2%}")  # fmt: skip
     if P0_FUND in overlap.index and P0_TWIN in overlap.index:
