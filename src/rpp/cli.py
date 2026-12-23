@@ -37,7 +37,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("target", type=Path)
     p = sub.add_parser("ingest", help="validate and ingest a BQuant bundle (.zip or folder)")
     p.add_argument("root", type=Path)
-    p.add_argument("bundle", type=Path)
+    p.add_argument(
+        "bundle", type=Path, nargs="+", help="the zip or folder; for a split bundle, all its parts"
+    )
     p = sub.add_parser("bundles", help="list ingested and rejected bundles")
     p.add_argument("root", type=Path)
     p = sub.add_parser("gate53", help="run the step 5.3 acceptance test in an empty folder")
@@ -103,7 +105,9 @@ def main(argv: list[str] | None = None) -> int:
         from rpp.data.ingest.pipeline import AlreadyIngestedError, ingest_bundle
 
         try:
-            res = ingest_bundle(Workspace(root=args.root.resolve()), args.bundle.resolve())
+            res = ingest_bundle(
+                Workspace(root=args.root.resolve()), *(b.resolve() for b in args.bundle)
+            )
         except AlreadyIngestedError as e:
             print(f"not ingested: {e}", file=sys.stderr)
             return 2

@@ -1,0 +1,10 @@
+# Step 5.4b: which companies the stock part may hold at each list date (decision D-03).
+min_market_cap_eur: 2000000000   # proposed default, D-03
+# Traded value: the average day must be at least adv_multiple times the largest position. The
+# largest starting position is 20% of EUR 400,000 spread over 10 companies (D-02).
+position_eur: 8000
+adv_multiple: 500
+adv_months: 3                    # full months before the list date
+# No single stocks from emerging markets (D-03): Hong Kong's index also holds Chinese companies.
+exclude_countries:
+  HSI Index: [CN, MO]

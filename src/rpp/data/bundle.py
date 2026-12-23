@@ -101,18 +101,26 @@ class Bundle:
         return list(self.manifest["spec"]["securities"])
 
 
-def safe_extract_zip(archive: Path, target: Path) -> Path:
-    """Extract a bundle zip into an empty folder, refusing absolute or escaping paths."""
+def safe_extract_zip(archive: Path, target: Path, *more: Path) -> Path:
+    """Extract a bundle zip into an empty folder, refusing absolute or escaping paths.
+
+    ``more`` are the other parts of a bundle that was split for the download."""
     target.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(archive) as zf:
-        for info in zf.infolist():
-            p = PurePosixPath(info.filename)
-            if p.is_absolute() or ".." in p.parts or info.filename.startswith(("/", "\\")):
-                raise BundleError(f"unsafe path in bundle zip: {info.filename!r}")
-        zf.extractall(target)
+    seen: set[str] = set()
+    for part in (archive, *more):
+        with zipfile.ZipFile(part) as zf:
+            for info in zf.infolist():
+                p = PurePosixPath(info.filename)
+                if p.is_absolute() or ".." in p.parts or info.filename.startswith(("/", "\\")):
+                    raise BundleError(f"unsafe path in bundle zip: {info.filename!r}")
+                if info.filename in seen:
+                    raise BundleError(f"{info.filename!r} is in two of the zips: one bundle only")
+                seen.add(info.filename)
+            zf.extractall(target)
     manifests = sorted(target.rglob(MANIFEST_NAME))
     if len(manifests) != 1:
-        raise BundleError(f"expected one {MANIFEST_NAME} in {archive.name}, found {len(manifests)}")
+        names = ", ".join(p.name for p in (archive, *more))
+        raise BundleError(f"expected one {MANIFEST_NAME} in {names}, found {len(manifests)}")
     return manifests[0].parent
 
 
