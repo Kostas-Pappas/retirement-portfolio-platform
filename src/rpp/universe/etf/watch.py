@@ -7,7 +7,8 @@ has the history the score needs, and how loans and CLOs behave next to the block
 * USD series: total return in USD plus the EUR minus US overnight rate, the same synthetic hedge as
   the hedged Treasury block (decision D5-10), so that currency moves do not hide the asset.
 * Yearly figures come from complete calendar months; correlations use the months shared with the
-  block. Under a year of months nothing is computed.
+  block. Under a year of months nothing is computed, and under ``SOLID_MONTHS`` the report calls
+  the correlations indicative.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from rpp.universe.etf.registry import Extra
 
 COMPARE_WITH = ("EQ_GLOBAL", "FI_EUR_GOVT")
 MIN_MONTHS = 12
+SOLID_MONTHS = 36
 
 
 def total_return_eur(x: Extra, data: UniverseData) -> tuple[pd.Series, str]:
@@ -88,6 +90,7 @@ def watch_table(
             "aum_eur": float(aum_eur.iloc[-1]) if aum_eur is not None and len(aum_eur) else np.nan,
             "cagr": float((1 + r).prod() ** (12 / len(r)) - 1) if enough else np.nan,
             "vol_annual": float(r.std() * np.sqrt(12)) if enough else np.nan,
+            "months": len(r),
             "worst_month": float(r.min()) if enough else np.nan,
         }
         for k, b in ref.items():

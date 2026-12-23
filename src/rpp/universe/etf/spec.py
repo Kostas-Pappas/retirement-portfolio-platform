@@ -117,7 +117,7 @@ def universe_spec(
                 add({"id": c.benchmark, "role": "index", "block": b.id, "layer": "fund_benchmark",
                      "required": False}, b.id)  # fmt: skip
     for x in extras or []:  # never required: a gap there only warns
-        add({"id": x.id, "role": x.role, "block": x.group, "layer": x.kind, "required": False,
+        add({"id": x.id, "role": x.role, "group": x.group, "layer": x.kind, "required": False,
              **({"expected_isin": x.isin} if x.isin else {})}, x.kind)  # fmt: skip
     spec: dict[str, Any] = {
         "name": name,
