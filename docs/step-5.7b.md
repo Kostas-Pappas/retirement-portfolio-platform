@@ -34,4 +34,4 @@ At the start and every quarter a method sees only the weeks that ended before th
 5. The order "plan first, results later" is stated by the author: both were local commits. The report shows the SHA-256 of the study file.
 
 ## Not covered
-Risk parity, maximum diversification, hierarchical risk parity, a volatility target and the hedging study come in part 3. Return forecasts are not used anywhere.
+Risk parity, maximum diversification, hierarchical risk parity, a volatility target and the hedging study come in part 3 (`docs/step-5.7c.md`). Return forecasts are not used anywhere.

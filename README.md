@@ -45,7 +45,7 @@ It prints PASS or FAIL for the six checks of architecture §11 and writes `gate5
 ```bash
 uv run rpp backtest ./workspace
 ```
-It runs the portfolios in `config/portfolios/reference.yaml` on the ingested universe bundle, prints the report and saves everything as one run. See `docs/step-5.6.md`. `rpp study` compares settings and methods under rules fixed beforehand: `docs/step-5.7a.md`, `docs/step-5.7b.md`.
+It runs the portfolios in `config/portfolios/reference.yaml` on the ingested universe bundle, prints the report and saves everything as one run. See `docs/step-5.6.md`. `rpp study` compares settings and methods under rules fixed beforehand: `docs/step-5.7a.md`, `docs/step-5.7b.md`, `docs/step-5.7c.md`.
 
 ## Development
 ```bash
