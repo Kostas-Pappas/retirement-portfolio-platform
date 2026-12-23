@@ -114,8 +114,8 @@ def test_threshold_looks_at_the_new_targets() -> None:
     flat = {b: _steps(("2024-01-01", 100.0)) for b in "ABC"}
     old, near, far = ({"A": a, "B": 0.9 - a, "C": 0.1} for a in (0.5, 0.52, 0.6))
     rule = RebalanceRule(Check.MONTHLY, threshold_abs=0.03)
-    r = _run(flat, replace(MIX, rebalance=rule), schedule={date(2024, 1, 1): old, date(2024, 2, 1): near,
-                                        date(2024, 4, 1): far})  # fmt: skip
+    plan = {date(2024, 1, 1): old, date(2024, 2, 1): near, date(2024, 4, 1): far}
+    r = _run(flat, replace(MIX, rebalance=rule), schedule=plan)
     assert [d.month for d in r.rebalances] == [4]
 
 
