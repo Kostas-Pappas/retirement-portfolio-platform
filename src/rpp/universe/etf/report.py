@@ -152,7 +152,8 @@ def build_report(blocks: list[Block], data: UniverseData, as_of: pd.Timestamp) -
             errors[b.id] = str(e)
     summary = pd.DataFrame([history_summary(h) for h in hist.values()])
     gate = gate_checks(hist, overlap, {b.id: b.group for b in blocks},
-                       {b.id: b.index_te_budget for b in blocks if b.index_te_budget})  # fmt: skip
+                       {b.id: b.index_te_budget for b in blocks if b.index_te_budget},
+                       {b.id for b in blocks if b.async_index})  # fmt: skip
     return UniverseReport(scores, overlap, odate, hist, summary, errors, gate)
 
 
@@ -171,14 +172,10 @@ def join_jumps(h: BlockHistory) -> list[str]:
 
 
 def price_days(h: BlockHistory) -> pd.DatetimeIndex:
-    """Days on which the block's source price moved. Bloomberg repeats a month-end level on every
-    day of the month for some early index history (MSDEE15N in 2000), which is not a daily price;
-    in the history those days show only the layer's drag, which is taken out here."""
+    """Days with a new price. Bloomberg repeats a month-end level on every day of the month for
+    some early index history (MSDEE15N in 2000), which is not a daily price."""
     s = h.series
-    years = s.index.to_series().diff().dt.days / 365.25
-    drag = (1.0 - s["layer"].map(h.adjustments).astype(float).fillna(0.0)) ** years
-    flat = ((1.0 + s["ret"]) / drag - 1.0).abs() < 1e-12
-    return pd.DatetimeIndex(s.index[~flat])
+    return pd.DatetimeIndex(s.index[~((s["layer"] == "index") & s.index.isin(h.repeated))])
 
 
 def _is_rate(h: BlockHistory) -> bool:
@@ -190,6 +187,7 @@ def gate_checks(
     overlap: pd.DataFrame,
     groups: dict[str, str] | None = None,
     index_budgets: dict[str, float] | None = None,
+    async_index: set[str] | None = None,
 ) -> pd.DataFrame:
     """Real-data checks of the 5.4a gate (the synthetic ones are unit tests)."""
     rows: list[tuple[str, str, str, bool, str]] = []
@@ -201,9 +199,10 @@ def gate_checks(
         s = h.series
         used = set(s["layer"])
         group = (groups or {}).get(k)
+        asynchronous = k in (async_index or set())
 
-        def budget_for(layer: str, group: str | None = group) -> float:
-            return te_budget(group, layer) if group else np.inf
+        def budget_for(layer: str, group: str | None = group, later: bool = asynchronous) -> float:
+            return te_budget(group, layer, later) if group else np.inf
 
         one = bool(s["layer"].notna().all() and not s.index.duplicated().any())
         jumps = join_jumps(h)
@@ -234,7 +233,10 @@ def gate_checks(
                 own = (index_budgets or {}).get(k) if layer == "index" else None
                 budget = own or budget_for(layer)
                 add(f"{k}: {layer} TE vs fund <= {budget:.1%}/y", "exposure", "fail", te <= budget,
-                    f"{te:.2%}" + (" (budget set for this block)" if own else ""))  # fmt: skip
+                    f"{te:.2%}, {budget - te:+.2%} to budget"
+                    + (" (budget set for this block)" if own else "")
+                    + (" (index priced hours apart)" if asynchronous and layer == "index" else "")
+                    )  # fmt: skip
             add(f"{k}: {layer} weekly corr >= {MIN_PROXY_CORR}", "exposure", "warn",
                 corr >= MIN_PROXY_CORR, f"{corr:.3f}")  # fmt: skip
             ex = h.exposure.get(layer, {})

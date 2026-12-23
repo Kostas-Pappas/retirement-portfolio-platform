@@ -76,9 +76,9 @@ INDEX_TE_BUDGET = {"equity": 0.025, "fixed_income": 0.01, "real_assets": 0.025}
 ASYNC_TE_BUDGET = 0.10  # us_etf and ucits_close
 
 
-def te_budget(group: str, layer: str) -> float:
+def te_budget(group: str, layer: str, async_index: bool = False) -> float:
     """Weekly tracking-error budget for a proxy ``layer`` of a block in ``group``."""
-    if layer == "index":
+    if layer == "index" and not async_index:
         return INDEX_TE_BUDGET.get(group, INDEX_TE_BUDGET["equity"])
     return ASYNC_TE_BUDGET
 
@@ -309,6 +309,8 @@ class BlockHistory:
     flags: pd.Series = field(default_factory=lambda: pd.Series(dtype=float))
     # layer -> weekly beta and cumulative active return in each stress window both cover
     exposure: dict[str, dict[str, float]] = field(default_factory=dict)
+    # days on which the index in use repeats its last level (month-end levels copied to each day)
+    repeated: pd.DatetimeIndex = field(default_factory=lambda: pd.DatetimeIndex([]))
 
 
 def block_history(
@@ -382,7 +384,8 @@ def block_history(
             levels["ucits"] = nav
             notes.append("ucits: no proxy to validate the NAV against: used as it is")
         else:
-            q, fl = qualify_from(nav, ref, te_budget(block.group, ref_layer), cleared)
+            q, fl = qualify_from(nav, ref, te_budget(block.group, ref_layer, block.async_index),
+                                 cleared)  # fmt: skip
             if q is None:
                 notes.append(f"ucits: NAV never qualifies against {ref_layer}: not used")
             else:
@@ -457,8 +460,28 @@ def block_history(
     out = splice(levels, adj)
     fl_all = pd.concat(flags).sort_index() if flags else pd.Series(dtype=float)
     return BlockHistory(
-        block.id, listing, out, applied, joins(out), notes, fit, windows, basis, fl_all, exposure
-    )
+        block.id, listing, out, applied, joins(out), notes, fit, windows, basis, fl_all, exposure,
+        _repeated_index_days(block, cand, data),
+    )  # fmt: skip
+
+
+def _repeated_index_days(block: Block, cand: Any, data: UniverseData) -> pd.DatetimeIndex:
+    """Days on which the index in use shows the same level as the day before, in its own currency
+    (converted to EUR a repeated USD level still moves). The fund's benchmark counts from its
+    first day, the block index before it, then ``early_index``."""
+    ids = [cand.benchmark if cand is not None else None,
+           block.index.id if block.index else None,
+           block.early_index.id if block.early_index else None]  # fmt: skip
+    out = pd.DatetimeIndex([])
+    end: pd.Timestamp | None = None
+    for sid in ids:
+        s = data.series(sid, "px_last").dropna() if sid else pd.Series(dtype=float)
+        if s.empty or sid in RATE_INDICES:
+            continue
+        flat = s.index[s.diff() == 0]
+        out = out.union(flat if end is None else flat[flat < end])
+        end = s.index[0] if end is None else min(end, s.index[0])
+    return out
 
 
 def _index_layer(

@@ -45,6 +45,9 @@ class Block:
     # Gate budget for the index layer's tracking error, instead of the one for its proxy type
     # (a PK decision, noted in the block file). Fund prices still qualify on the usual budget.
     index_te_budget: float | None = None
+    # The index is priced hours away from the fund (spot gold), so it gets the budget of an
+    # asynchronous proxy, in the gate and when the fund's NAV is validated against it (D5-13).
+    async_index: bool = False
     # Index whose returns are used before ``index`` starts (IDCOT7TR: 2004-12).
     early_index: Layer | None = None
     # A fund PK chose for the block (decision log); otherwise the top-scored candidate is used.
@@ -92,7 +95,8 @@ def load_blocks(path: Path) -> list[Block]:
         if b.get("index") is None and b.get("us_etf") is None:
             raise ValueError(f"block {bid} needs an index or a US ETF for history")
         known = {"id", "group", "label", "index", "us_etf", "ucits", "optional", "hedged_to",
-                 "early_index", "implementation", "index_te_budget"}  # fmt: skip
+                 "early_index", "implementation", "index_te_budget",
+                 "async_index"}  # fmt: skip
         impl = b.get("implementation")
         if impl is not None and impl not in {c.listing for c in cands}:
             raise ValueError(f"block {bid}: implementation {impl!r} is not one of its candidates")
@@ -111,6 +115,7 @@ def load_blocks(path: Path) -> list[Block]:
                 hedged_to=b.get("hedged_to"),
                 early_index=_layer(b.get("early_index")),
                 index_te_budget=budget,
+                async_index=bool(b.get("async_index", False)),
                 implementation=str(impl) if impl else None,
                 extra={k: v for k, v in b.items() if k not in known},
             )

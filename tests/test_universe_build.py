@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -411,3 +413,38 @@ def test_tracking_difference_is_measured_against_the_funds_own_benchmark() -> No
     row = m.iloc[0]
     assert "TD vs own benchmark OWN Index" in row["notes"]
     assert row["tracking_difference_3y"] == pytest.approx(0.0, abs=1e-9)  # NAV = 0.5 x own
+
+
+def test_an_index_priced_hours_apart_validates_the_nav_on_the_wider_budget() -> None:
+    """D5-13 (gold): the NAV comes first; spot gold gets the 10% budget of a US ETF."""
+    days = pd.bdate_range("2005-01-03", "2014-12-31")
+    rng = np.random.default_rng(5)
+    spot = 100 * np.cumprod(1 + rng.normal(0.0002, 0.01, len(days)))
+    fund = spot * np.exp(rng.normal(0, 0.004, len(days)))  # priced at another hour
+    data = UniverseData(
+        pd.concat([_px("XAU Curncy", "px_last", spot, "EUR", days),
+                   _px("G LN Equity", NAV, fund, "EUR", days)]),
+        pd.DataFrame(), pd.DataFrame(), pd.DataFrame(),
+    )  # fmt: skip
+    block = Block(id="AU", group="real_assets", label="", index=Layer("XAU Curncy"), us_etf=None,
+                  ucits=(Candidate("IE0000000001", "G LN Equity"),))  # fmt: skip
+    at = pd.Timestamp("2014-12-31")
+    assert set(block_history(block, data, at).series["layer"]) == {"index"}
+    h = block_history(replace(block, async_index=True), data, at)
+    assert set(h.series["layer"]) == {"index", "ucits"}
+
+
+def test_repeated_index_levels_are_found_in_the_source_currency() -> None:
+    days = pd.bdate_range("2000-01-03", "2000-12-29")
+    usd = pd.Series(np.arange(len(days), dtype=float) + 100, index=days)
+    flat = usd.copy()
+    flat[flat.index < "2000-07-01"] = 100.0  # repeated in USD, moving in EUR
+    data = UniverseData(
+        pd.concat([_px("U Index", "px_last", flat.to_numpy(), "USD", days),
+                   _px("EURUSD Curncy", "px_last", np.linspace(1.0, 0.9, len(days)), "USD", days)]),
+        pd.DataFrame(), pd.DataFrame(), pd.DataFrame(),
+    )  # fmt: skip
+    block = Block(id="E", group="equity", label="", index=Layer("U Index"), us_etf=None, ucits=())
+    h = block_history(block, data, days[-1])
+    assert h.series["ret"].iloc[1:60].abs().min() > 0
+    assert h.repeated[0] == days[1] and h.repeated[-1] == pd.Timestamp("2000-06-30")

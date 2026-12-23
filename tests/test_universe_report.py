@@ -115,10 +115,10 @@ def test_gate_fails_when_a_proxy_does_not_track_the_fund() -> None:
 
 def test_gate_lists_blocks_that_are_late_or_sparse_from_2000() -> None:
     def row(days: pd.DatetimeIndex, flat_to: str = "1999-12-01") -> pd.Series:
-        ret = np.where((days > flat_to) | days.is_month_end, 0.001, 0.0)
-        ret = (1 + ret) * 0.995 ** (days.to_series().diff().dt.days.to_numpy() / 365.25) - 1
-        s = pd.DataFrame({"ret": ret, "layer": "index", "level": 1.0}, index=days)
-        h = BlockHistory("EQ", "X", s, {"index": 0.005}, pd.DataFrame(columns=["from", "to"]))
+        flat = days[(days <= flat_to) & ~days.is_month_end]
+        s = pd.DataFrame({"ret": 0.001, "layer": "index", "level": 1.0}, index=days)
+        h = BlockHistory("EQ", "X", s, {"index": 0.005}, pd.DataFrame(columns=["from", "to"]),
+                         repeated=flat)  # fmt: skip
         return gate_checks({"EQ": h}, pd.DataFrame()).set_index("check").filter(
             like="daily from 2000", axis=0).iloc[0]  # fmt: skip
 
