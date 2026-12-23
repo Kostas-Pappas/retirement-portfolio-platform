@@ -169,6 +169,17 @@ def join_jumps(h: BlockHistory) -> list[str]:
     return out
 
 
+def price_days(h: BlockHistory) -> pd.DatetimeIndex:
+    """Days on which the block's source price moved. Bloomberg repeats a month-end level on every
+    day of the month for some early index history (MSDEE15N in 2000), which is not a daily price;
+    in the history those days show only the layer's drag, which is taken out here."""
+    s = h.series
+    years = s.index.to_series().diff().dt.days / 365.25
+    drag = (1.0 - s["layer"].map(h.adjustments).astype(float).fillna(0.0)) ** years
+    flat = ((1.0 + s["ret"]) / drag - 1.0).abs() < 1e-12
+    return pd.DatetimeIndex(s.index[~flat])
+
+
 def _is_rate(h: BlockHistory) -> bool:
     return any("cash index" in n for n in h.notes)
 
@@ -199,12 +210,12 @@ def gate_checks(
             "; ".join(jumps) or f"{len(h.joins)} joins")  # fmt: skip
         add(f"{k}: starts by {HISTORY_START_BY.date()}", "structure", "fail",
             s.index[0] <= HISTORY_START_BY, str(s.index[0].date()))  # fmt: skip
-        gaps = s.index.to_series().diff().dt.days
+        gaps = price_days(h).to_series().diff().dt.days
         sparse = gaps[gaps > MAX_GAP_DAYS]
         add(f"{k}: daily from {INIT_START_BY.date()}", "structure", "warn",
             s.index[0] <= INIT_START_BY and sparse.empty,
             f"starts {s.index[0].date()}"
-            + (f"; gaps over {MAX_GAP_DAYS} days until {sparse.index[-1].date()}"
+            + (f"; no new price for over {MAX_GAP_DAYS} days until {sparse.index[-1].date()}"
                if len(sparse) else ""))  # fmt: skip
         # Data integrity: active-return reversals in the fund's own layers (build.qualify_from).
         add(f"{k}: fund prices without suspect reversals", "integrity", "warn", h.flags.empty,

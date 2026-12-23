@@ -47,7 +47,7 @@ HEDGE_SECURITIES: tuple[dict[str, Any], ...] = (
         "id": USD_RATE_ID,
         "role": "rate",
         "required": False,
-        "expected_name_contains": "Federal Funds",
+        "expected_name_contains": "EFFR",
         "label": "US federal funds effective rate",
     },
     # Not used in any history: the US Treasury index unhedged and EUR-hedged, to check the

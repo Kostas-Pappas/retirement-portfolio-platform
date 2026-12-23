@@ -36,7 +36,7 @@ securities:
 - id: FEDL01 Index
   role: rate
   required: false
-  expected_name_contains: Federal Funds
+  expected_name_contains: EFFR
   label: US federal funds effective rate
 - id: LUATTRUU Index
   role: index
