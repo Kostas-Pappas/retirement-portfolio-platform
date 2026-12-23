@@ -20,16 +20,16 @@ from datetime import date
 from rpp.backtest.ledger import Instrument, Trade, View
 from rpp.costs.ibkr import CostSchedule
 from rpp.costs.spread import SpreadModel
-from rpp.portfolio.definitions import Check, RebalanceRule
+from rpp.portfolio.definitions import MONTHS, Check, RebalanceRule
 
 CUSHION_EUR = 0.02  # fees are rounded to the cent
 
 
-def period(check: Check, d: date) -> tuple[int, int] | None:
-    months = {Check.ANNUAL: 12, Check.SEMIANNUAL: 6, Check.QUARTERLY: 3, Check.MONTHLY: 1}
-    if check not in months:
+def period(rule: RebalanceRule, d: date) -> int | None:
+    """Number of the check period that ``d`` is in; None if the rule has no periods."""
+    if rule.check not in MONTHS:
         return None
-    return d.year, (d.month - 1) // months[check]
+    return (d.year * 12 + d.month - 1 - rule.offset_months) // MONTHS[rule.check]
 
 
 class TargetWeights:
@@ -56,7 +56,7 @@ class TargetWeights:
         self._inst = instruments
         self._costs = costs
         self._spreads = spreads
-        self._done: tuple[int, int] | None = None  # the last period looked at
+        self._done: int | None = None  # the last period looked at
         self._started = False
 
     # ---- fills ---------------------------------------------------------------------------
@@ -117,7 +117,7 @@ class TargetWeights:
             return []
         if not self._started:
             self._started = True
-            self._done = period(self.rule.check, view.day)
+            self._done = period(self.rule, view.day)
             return self._invest(view, total)
         if self._due(view, total):
             self.rebalances.append(view.day)
@@ -130,7 +130,7 @@ class TargetWeights:
         if self.rule.check is Check.NONE:
             return False
         if self.rule.check is not Check.DAILY:
-            p = period(self.rule.check, v.day)
+            p = period(self.rule, v.day)
             if p == self._done:
                 return False
             self._done = p
