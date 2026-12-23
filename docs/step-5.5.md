@@ -27,7 +27,7 @@
 
 ## Corrections to the December 9 research memo (checked 2026-12-23)
 1. **US dividends: 30% is withheld from a Greek resident, not 15%.** The IRS treaty table shows 30% for Greece ([table 1](https://www.irs.gov/pub/irs-lbi/tax-treaty-table-1.pdf)), and the Swiss Bankers Association's list of US treaty rates agrees. It matters for directly held US shares only: Irish funds still suffer 15% inside the fund. The step 5.3 fixture keeps 15% as an invented test value.
-2. **Cost basis: average price, not FIFO.** [POL.1032/2015](https://www.forin.gr/articles/article/13794/pol-1032-2015) uses the average acquisition price for successive purchases (FIFO for shares bought both before and after 2009). Set as the default; CONFIRM (checklist item 16).
+2. **Cost basis: the circular says average price; the platform keeps FIFO** (PK, D5-14) until the tax adviser confirms (checklist item 16). [POL.1032/2015](https://www.forin.gr/articles/article/13794/pol-1032-2015) uses the average acquisition price for successive purchases (FIFO for shares bought both before and after 2009). After a long rise FIFO usually shows larger gains, so it is the cautious choice. Switching is one setting: `lot_method: average`.
 3. **Art. 5B has new rules** ([A.1192/2026](https://aade.gr/sites/default/files/2026-09/a1192_2026.pdf), replacing A.1217/2020): 7% applies even to foreign income that would otherwise be exempt, foreign tax is credited up to the 7%, and it is paid by the end of December. So 5B can raise the tax on UCITS gains from 0% to 7%.
 
 ## Assumptions

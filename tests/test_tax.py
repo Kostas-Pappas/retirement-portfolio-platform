@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
@@ -151,7 +152,7 @@ def results() -> dict:
     )
 
 
-# Average cost of the ETF is 110, so its gain is 100 x (130 - 110) = 2,000. Gold 20 x 10 = 200.
+# FIFO sells the ETF units bought at 100: gain 100 x (130 - 100) = 3,000. Gold 20 x 10 = 200.
 # Stock: 40 x $60 / 1.25 = 1,920 less 1,600 = 320. ETF distribution 200 x 2 = 400.
 # Stock dividend $100 = EUR 80, of which the US withholds 30% = 24.
 GOLDEN = {
@@ -159,10 +160,10 @@ GOLDEN = {
     # 15% x 200 gold; 5% x 80 = 4 is below the 24 withheld. Latent: gold 30 x 10 x 15%.
     S.BASE: (30.0, 0.0, "2026-07-31", 45.0),
     S.CUSTOM: (30.0, 0.0, "2026-07-31", 45.0),
-    # 15% x (2,000 + 200); 5% x 400. Latent: 15% x (2,000 + 300).
-    S.UCITS_DENIED: (330.0, 20.0, "2026-07-31", 345.0),
-    # 7% x (2,000 + 200 + 320); 7% x 400; 7% x 80 = 5.60 below 24. Latent: 7% x (2,000 + 300 + 480).
-    S.ART5B: (176.4, 28.0, "2026-12-31", 194.6),
+    # 15% x (3,000 + 200); 5% x 400. Latent: the units bought at 120: 15% x (1,000 + 300).
+    S.UCITS_DENIED: (480.0, 20.0, "2026-07-31", 195.0),
+    # 7% x (3,000 + 200 + 320); 7% x 400; 7% x 80 = 5.60 below 24. Latent: 7% x (1,000 + 300 + 480).
+    S.ART5B: (246.4, 28.0, "2026-12-31", 124.6),
 }
 
 
@@ -183,22 +184,39 @@ def test_golden_tax_of_each_scenario(sid: S, results: dict) -> None:
     assert r.withholding["withholding_eur"].sum() == pytest.approx(24.0)
 
 
+def test_average_cost_moves_tax_from_now_to_later(results: dict) -> None:
+    """The setting PK can switch to (D5-14). Average cost 110: gain 2,000 now and 2,000 later, so
+    15% x (2,000 + 200) now and 15% x (2,000 + 300) latent; the total is the same as with FIFO."""
+    assert CFG.scenarios[S.UCITS_DENIED].lot_method is LotMethod.FIFO
+    sc = replace(CFG.scenarios[S.UCITS_DENIED], lot_method=LotMethod.AVERAGE)
+    cfg = replace(CFG, scenarios={S.UCITS_DENIED: sc})
+    days = (_d("2025-01-02"), _d("2026-12-31"))
+    r = run_tax_scenarios(
+        INSTRUMENTS, PROFILES, cfg, ZERO, _market(), ORDERS, *days, [S.UCITS_DENIED]
+    )[S.UCITS_DENIED]
+    assert r.tax.set_index("year").loc[2025, "gains_tax_eur"] == pytest.approx(330.0)
+    last, fifo = r.daily.iloc[-1], results[S.UCITS_DENIED].daily.iloc[-1]
+    assert last["latent_tax_eur"] == pytest.approx(345.0)
+    total = last["tax_paid_eur"] + last["latent_tax_eur"]
+    assert total == pytest.approx(fifo["tax_paid_eur"] + fifo["latent_tax_eur"])
+
+
 def test_tax_lowers_nav_when_it_arises_and_not_again_when_paid(results: dict) -> None:
     d = results[S.UCITS_DENIED].daily.set_index("date")
     assert d.loc[_d("2025-08-29"), "tax_owed_eur"] == pytest.approx(20.0)  # the distribution
-    assert d.loc[_d("2025-09-01"), "tax_owed_eur"] == pytest.approx(350.0)
+    assert d.loc[_d("2025-09-01"), "tax_owed_eur"] == pytest.approx(500.0)
     before, after = d.loc[_d("2026-07-30")], d.loc[_d("2026-07-31")]
-    assert after["cash_EUR"] == pytest.approx(before["cash_EUR"] - 350.0)
+    assert after["cash_EUR"] == pytest.approx(before["cash_EUR"] - 500.0)
     assert after["nav_eur"] == pytest.approx(before["nav_eur"])
-    assert after["tax_paid_eur"] == pytest.approx(350.0)
+    assert after["tax_paid_eur"] == pytest.approx(500.0)
 
 
 def test_summary_reports_before_and_after_tax_and_what_is_unconfirmed(results: dict) -> None:
     t = tax_summary(results, CFG, PROFILES).set_index("scenario")
     assert list(t.index) == [s.value for s in S]
     row = t.loc["TAX-ART5B"]
-    assert row["nav_before_tax_eur"] - row["nav_after_tax_eur"] == pytest.approx(204.4)
-    assert row["nav_after_sale_of_all_eur"] == pytest.approx(105_756 - 204.4 - 194.6)
+    assert row["nav_before_tax_eur"] - row["nav_after_tax_eur"] == pytest.approx(274.4)
+    assert row["nav_after_sale_of_all_eur"] == pytest.approx(105_756 - 274.4 - 124.6)
     assert all("rule gold_etc" in x and "cost basis" in x for x in t["to_confirm"])
     assert "withholding US" not in t.loc["TAX-BASE", "to_confirm"]  # verified on the IRS table
 
@@ -298,8 +316,6 @@ def test_half_the_spread_is_paid_on_each_side() -> None:
 
 
 def test_spread_and_stamp_duty_reach_the_journal_and_the_lot_cost() -> None:
-    from dataclasses import replace
-
     from rpp.backtest.ledger import Instrument, Ledger
 
     costs = replace(ZERO, transaction_taxes={"GB": {"buy": 0.005}})

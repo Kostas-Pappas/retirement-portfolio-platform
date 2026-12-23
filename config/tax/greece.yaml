@@ -19,8 +19,10 @@ version: greece-2026-12-23
 scenarios:
   TAX-BASE:
     label: "Base case: EU UCITS exempt, listed shares under 0.5% exempt, 5% on dividends"
-    lot_method: average        # [pol1032]: successive purchases -> average acquisition price
-    lot_method_grade: CONFIRM  # was FIFO, provisional (T-NEW, checklist item 16)
+    # PK decision D5-14 (2026-12-23): FIFO until the tax adviser confirms (checklist item 16), although
+    # [pol1032] uses the average acquisition price for successive purchases. Set `average` for that.
+    lot_method: fifo
+    lot_method_grade: CONFIRM
     payment_month: 7           # ASSUMPTION: one payment at the end of July of the next year
     losses: {recognised: eu_eea, carry_forward_years: 5}  # [pol1032]; CONFIRM for funds and ETCs
     rules:
