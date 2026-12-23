@@ -12,7 +12,10 @@ dependencies = [
     "alembic>=1.13",
     "numpy>=1.26",
     "pandas>=2.2,<3.1",  # pandas 3.1 requires numpy 2; the BQuant floor is numpy 1.26 (A3-13)
-    "pyarrow>=14,<26",  # pyarrow 26 requires numpy 2; the BQuant floor is numpy 1.26 (A3-13)
+    # pyarrow 26 requires numpy 2; the BQuant floor is numpy 1.26 (A3-13). On Windows, pyarrow up to 18
+    # loads its own old msvcp140.dll for the whole process, and OSQP (loaded by cvxpy) then crashes.
+    "pyarrow>=14,<26; sys_platform != 'win32'",
+    "pyarrow>=19.0.1,<26; sys_platform == 'win32'",
     "duckdb>=1.0",
     "openpyxl>=3.1",  # reads the step 5.3 golden spreadsheet; Excel export later
     "cvxpy>=1.5,<1.8",  # portfolio construction (A3-04); 1.8 requires numpy 2 (floor: A3-13)
