@@ -55,6 +55,18 @@ class Block:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class Extra:
+    """A security that is downloaded and reported but never scored or held (decision D5-16)."""
+
+    id: str
+    kind: str  # watch: buyable, history too short | research: data on the asset class only
+    group: str
+    role: str  # etf_listing | index
+    label: str = ""
+    isin: str | None = None
+
+
 def _layer(d: dict[str, Any] | None) -> Layer | None:
     if not d:
         return None
@@ -121,3 +133,29 @@ def load_blocks(path: Path) -> list[Block]:
             )
         )
     return blocks
+
+
+def load_extras(path: Path) -> list[Extra]:
+    """The ``watch`` and ``research`` lists of the block file."""
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    out: list[Extra] = []
+    for kind in ("watch", "research"):
+        for e in raw.get(kind) or []:
+            role = str(e.get("role", "etf_listing"))
+            if role not in ("etf_listing", "index"):
+                raise ValueError(f"{kind} {e['id']}: role must be etf_listing or index")
+            if kind == "watch" and not e.get("isin"):
+                raise ValueError(f"watch {e['id']}: a fund to watch needs its ISIN")
+            if any(o.id == str(e["id"]) for o in out):
+                raise ValueError(f"{e['id']} is listed twice")
+            out.append(
+                Extra(
+                    id=str(e["id"]),
+                    kind=kind,
+                    group=str(e["group"]),
+                    role=role,
+                    label=str(e.get("label", "")),
+                    isin=str(e["isin"]) if e.get("isin") else None,
+                )
+            )
+    return out

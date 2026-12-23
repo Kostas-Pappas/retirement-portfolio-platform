@@ -8,7 +8,7 @@ price history. Nothing here changes data: suspect prices are listed, not removed
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -32,7 +32,8 @@ from rpp.universe.etf.build import (
     suspect_moves,
     te_budget,
 )
-from rpp.universe.etf.registry import Block
+from rpp.universe.etf.registry import Block, Extra
+from rpp.universe.etf.watch import watch_table
 
 # Real-data gate (plan for 5.4a): the P0 fund overlaps another MSCI World fund almost fully.
 P0_FUND = "EUNL GY Equity"  # iShares Core MSCI World, IE00B4L5Y983
@@ -126,6 +127,7 @@ class UniverseReport:
     gate: (
         pd.DataFrame
     )  # check, kind (integrity/exposure/return/structure), severity, result, detail
+    watch: pd.DataFrame = field(default_factory=pd.DataFrame)  # watch list and research (D5-16)
 
     @property
     def passed(self) -> bool:
@@ -137,7 +139,11 @@ class UniverseReport:
 
 
 def build_report(
-    blocks: list[Block], data: UniverseData, as_of: pd.Timestamp, tax: TaxConfig | None = None
+    blocks: list[Block],
+    data: UniverseData,
+    as_of: pd.Timestamp,
+    tax: TaxConfig | None = None,
+    extras: list[Extra] | None = None,
 ) -> UniverseReport:
     scores = score_candidates(blocks, data, as_of, tax=tax)
     funds = [c.listing for b in blocks for c in b.ucits if c.listing]
@@ -157,7 +163,8 @@ def build_report(
     gate = gate_checks(hist, overlap, {b.id: b.group for b in blocks},
                        {b.id: b.index_te_budget for b in blocks if b.index_te_budget},
                        {b.id for b in blocks if b.async_index})  # fmt: skip
-    return UniverseReport(scores, overlap, odate, hist, summary, errors, gate)
+    watch = watch_table(extras or [], data, {k: h.series["level"] for k, h in hist.items()}, as_of)
+    return UniverseReport(scores, overlap, odate, hist, summary, errors, gate, watch)
 
 
 def join_jumps(h: BlockHistory) -> list[str]:
@@ -311,6 +318,10 @@ def write_report(rep: UniverseReport, out: Path, as_of: pd.Timestamp, source: st
         "",
         _table(rep.summary, SUMMARY_COLS),
     ]
+    if len(rep.watch):
+        rep.watch.to_csv(out / "watch_list.csv", index=False)
+        md += ["", "## Watch list and research (not scored, not usable in a portfolio)", ""]
+        md += [_table(rep.watch, list(rep.watch.columns))]
     for title, rows in (
         ("Failed checks", fails),
         ("Warnings (investigate; data unchanged)", warns),

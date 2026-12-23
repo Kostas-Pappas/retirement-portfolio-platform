@@ -1,5 +1,5 @@
 """Command-line entry point: ``rpp init|recover|runs|snapshot|restore|ingest|bundles|gate53|
-universe-report``."""
+universe-report|backtest``."""
 
 from __future__ import annotations
 
@@ -48,6 +48,21 @@ def main(argv: list[str] | None = None) -> int:
         "--tax", type=Path, help="tax file (default: config/tax/greece.yaml of this repository)"
     )
     p.add_argument("--as-of", help="last price date to use (default: latest EURUSD close)")
+    p = sub.add_parser("backtest", help="step 5.6 backtests of the portfolio file, saved as a run")
+    p.add_argument("root", type=Path, help="workspace with an ingested universe bundle")
+    p.add_argument(
+        "--portfolios",
+        type=Path,
+        default=REPO_ROOT / "config" / "portfolios" / "reference.yaml",
+        help="portfolio file (default: config/portfolios/reference.yaml of this repository)",
+    )
+    p.add_argument(
+        "--config",
+        type=Path,
+        default=REPO_ROOT / "config",
+        help="folder with universe/etf-blocks.yaml, tax/greece.yaml and costs/ibkr.yaml",
+    )
+    p.add_argument("--capital", type=float, help="EUR invested (default: the mandate's 400,000)")
     args = parser.parse_args(argv)
 
     if args.cmd == "init":
@@ -97,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
         import pandas as pd
 
         from rpp.tax.model import load_tax_config
-        from rpp.universe.etf.registry import load_blocks
+        from rpp.universe.etf.registry import load_blocks, load_extras
         from rpp.universe.etf.report import build_report, load_universe_data, write_report
 
         blocks_path = args.blocks or REPO_ROOT / "config" / "universe" / "etf-blocks.yaml"
@@ -118,11 +133,75 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print("no EURUSD prices in the workspace: pass --as-of", file=sys.stderr)
             return 2
-        rep = build_report(load_blocks(blocks_path), data, day, load_tax_config(tax_path))
+        blocks, extras = load_blocks(blocks_path), load_extras(blocks_path)
+        rep = build_report(blocks, data, day, load_tax_config(tax_path), extras)
         path = write_report(rep, args.out.resolve(), day, f"workspace {root}")
         print(path.read_text(encoding="utf-8"))
         return 0 if rep.passed else 1
+    elif args.cmd == "backtest":
+        return _backtest(args)
     return 0
+
+
+def _backtest(args: argparse.Namespace) -> int:
+    from rpp.backtest.report import Inputs, build_backtest, load_plan, write_backtest
+    from rpp.config.models import Mandate
+    from rpp.costs.ibkr import CostSchedule
+    from rpp.data.pit.access import load_table
+    from rpp.repro import environment_manifest
+    from rpp.storage.hashing import sha256_file
+    from rpp.tax.model import load_tax_config
+    from rpp.universe.etf.registry import load_blocks
+    from rpp.universe.etf.report import build_report, load_universe_data
+
+    files = {
+        "portfolios": args.portfolios,
+        "blocks": args.config / "universe" / "etf-blocks.yaml",
+        "tax": args.config / "tax" / "greece.yaml",
+        "costs": args.config / "costs" / "ibkr.yaml",
+    }
+    for name, f in files.items():
+        if not f.is_file():
+            print(f"{name} file not found: {f}", file=sys.stderr)
+            return 2
+    ws = Workspace(root=args.root.resolve())
+    data = load_universe_data(ws)
+    fx = data.series("EURUSD Curncy", "px_last")
+    if fx.empty:
+        print("no EURUSD prices in the workspace", file=sys.stderr)
+        return 2
+    end = fx.index.max()
+    plan = load_plan(files["portfolios"])
+    used = {b for p in plan.portfolios for b in p.weights}
+    blocks = [b for b in load_blocks(files["blocks"]) if b.id in used]
+    tax = load_tax_config(files["tax"])
+    universe = build_report(blocks, data, end, tax)
+    capital = args.capital or Mandate().initial_capital_eur
+    inputs = Inputs(
+        data, blocks, universe.histories, universe.scores, tax,
+        CostSchedule.from_yaml(files["costs"]), capital, end.date(), load_table(ws, "splits"),
+    )  # fmt: skip
+    rep = build_backtest(plan, inputs)
+    with open_reader(ws) as reader:
+        ingests = [r.run_id for r in reader.completed_runs("ingest")]
+    store, _, _ = open_writer(ws)
+    with store, store.begin("backtest") as run:
+        for name, f in files.items():
+            run.write_bytes(f"config/{name}.yaml", f.read_bytes())
+        md = write_backtest(rep, plan, run, f"data to {end.date()}, runs {', '.join(ingests)}")
+        folder = run.publish(
+            {
+                "ingest_runs": ingests,
+                "data_to": str(end.date()),
+                "capital_eur": capital,
+                "config_sha256": {k: sha256_file(f) for k, f in files.items()},
+                "environment": environment_manifest(REPO_ROOT),
+                "checks_passed": rep.passed,
+            }
+        )
+    print(md)
+    print(f"saved: {folder}")
+    return 0 if rep.passed else 1
 
 
 if __name__ == "__main__":

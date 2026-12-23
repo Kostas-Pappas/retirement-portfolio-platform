@@ -119,6 +119,16 @@ blocks:
     us_etf: null
     ucits:
       - {isin: IE00B3F81R35, listing: "EUN5 GY Equity", label: "iShares Core Euro Corp Bond (Dist)"}
+  - id: FI_USD_IG_CORP_EURH
+    group: fixed_income
+    label: "US investment-grade corporate, EUR-hedged"
+    # PK decision D5-16 (2026-12-23). Bloomberg publishes this index already hedged to EUR, daily
+    # from 2001 at the latest (check 6), so no synthetic hedge is needed.
+    index: {id: "LUACTREH Index", label: "Bloomberg US Corporate TR EUR-hedged"}
+    us_etf: null
+    ucits:
+      - {isin: IE00BGYWFL94, listing: "VDCE GY Equity", label: "Vanguard USD Corporate Bond EUR Hedged (Acc)",
+         benchmark: "H09913EU Index"}  # fund_benchmark_prim, check 6
   - id: FI_GLOBAL_AGG_EURH
     group: fixed_income
     label: "Global aggregate, EUR-hedged"
@@ -171,3 +181,20 @@ blocks:
     us_etf: {id: "REET US Equity", label: "iShares Global REIT ETF"}
     ucits:
       - {isin: IE00B1FZS350, listing: "IQQ6 GY Equity", label: "iShares Developed Markets Property Yield (Dist)", benchmark: "TENGDNU Index"}  # FTSE EPRA Nareit Dev Dividend+ (fund_benchmark_prim, check 5)
+
+# Downloaded and reported, but not scored and not usable in a portfolio (D5-16).
+# * watch: EUR AAA CLO UCITS ETFs, the nearest thing a European investor can buy to senior loans (no
+#   UCITS loan ETF exists). The oldest started in December 2024; the score needs three years.
+# * research: US data on loans and CLOs in USD, to study the asset class. The US funds can't be
+#   bought by EU retail investors.
+watch:
+  - {id: "CLOA GY Equity", group: eur_aaa_clo, isin: IE000Y2JPPS4, label: "Invesco EUR AAA CLO"}
+  - {id: "JCL0 GY Equity", group: eur_aaa_clo, isin: LU2941599081, label: "Janus Henderson EUR AAA CLO (Acc)"}
+  - {id: "EAAA GY Equity", group: eur_aaa_clo, isin: LU2825556892, label: "Fair Oaks AAA CLO"}
+  - {id: "PCL0 GY Equity", group: eur_aaa_clo, isin: IE000JTHNWF0, label: "Palmer Square EUR CLO Senior Debt"}
+research:
+  - {id: "SPBDAL Index", group: us_loans, role: index, label: "Morningstar LSTA US Leveraged Loan TR USD (weekly prices in early years)"}
+  - {id: "SPBDLL Index", group: us_loans, role: index, label: "Morningstar LSTA US Leveraged Loan 100 TR USD (BKLN benchmark)"}
+  - {id: "BKLN US Equity", group: us_loans, role: etf_listing, label: "Invesco Senior Loan ETF"}
+  - {id: "SRLN US Equity", group: us_loans, role: etf_listing, label: "SPDR Blackstone Senior Loan ETF"}
+  - {id: "JAAA US Equity", group: us_aaa_clo, role: etf_listing, label: "Janus Henderson AAA CLO ETF"}

@@ -79,3 +79,11 @@ On the reference bundle c9465ced (no NAV yet), the gate passes 75/75 pass/fail c
 - **Unstable drag** (review m3): Phase 2 says a proxy whose drag is unstable gets a fee-based adjustment plus a scenario range. That is not built yet; the gate only warns. On bundle bq-20261222T134241Z-bd1d93f1 the warning is on EQ_JAPAN, EQ_NORTH_AMERICA, RA_GLOBAL_REITS and RA_GOLD.
 - **Gold NAV flags**: six active-return flags remain on IGLN's NAV from 2013 to 2024 (warning only). They come from the different pricing hours (London fix against New York close), not from bad prints; not yet cleared one by one.
 - **REITs** (D5-07, D5-09): IQQ6 tracks TENGDNU (FTSE EPRA Nareit Developed Dividend+), downloaded as its own benchmark. TENGDNU starts 2006-07-31; before that the index layer uses the block index TRNGLU (basis in EUR: weekly corr 0.993, TE 2.42%/y). On bundle bq-20261223T074703Z-018efab3 the gate passes 78/78 (IQQ6 vs TENGDNU TE 2.11%).
+
+## More bond types (decision D5-16, 2026-12-23)
+- **US investment-grade corporate bonds, hedged to EUR** (`FI_USD_IG_CORP_EURH`): a normal block. Its index, LUACTREH, is published already hedged to EUR; the fund is Vanguard's VDCE, checked against its own benchmark.
+- **Watch list:** four EUR AAA CLO UCITS ETFs. No UCITS ETF holds senior loans; these are the nearest thing on sale. The oldest started in December 2024, and the score needs three years, so they are reported but not scored.
+- **Research only:** the US loan indices, two US loan ETFs and a US AAA CLO ETF, to study how loans behave next to the other bonds. USD series are hedged to EUR with the same overnight-rate carry as the Treasury block.
+- The report's last table shows both lists. Its yearly figures come from complete calendar months, and nothing is computed on less than 12 months.
+- The new block has no data in bundles made before this change, so the report's gate fails on it until the next download. Backtests are not affected: they check only the blocks they use.
+- Xtrackers' euro corporate fund (D5BG GY) was checked and left out: Bloomberg returned no ISIN and no NAV for that ticker.

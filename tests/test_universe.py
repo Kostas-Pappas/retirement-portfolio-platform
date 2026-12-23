@@ -203,7 +203,7 @@ def test_etf_universe_spec_is_generated_from_the_block_list() -> None:
     from datetime import date
 
     from rpp.data.bquant.downloader import DownloadSpec, build_queries
-    from rpp.universe.etf.registry import load_blocks
+    from rpp.universe.etf.registry import load_blocks, load_extras
     from rpp.universe.etf.spec import universe_spec, universe_spec_text, year_ends
 
     root = Path(__file__).resolve().parents[1]
@@ -217,6 +217,7 @@ def test_etf_universe_spec_is_generated_from_the_block_list() -> None:
         name="etf-universe",
         start=date(1999, 12, 1),
         holdings_dates=year_ends(date(2015, 1, 1), date(2025, 12, 31)),
+        extras=(extras := load_extras(root / "config/universe/etf-blocks.yaml")),
     )
     committed = (root / "config/bquant/etf-universe.yaml").read_text(encoding="utf-8")
     assert universe_spec_text(spec, mk.HEADER) == committed, "rerun tools/make_etf_universe_spec.py"
@@ -230,6 +231,9 @@ def test_etf_universe_spec_is_generated_from_the_block_list() -> None:
     assert by_id["ESTRON Index"]["role"] == "rate"  # common cash role wins over the proxy role
     assert ds.holdings and len(ds.holdings["funds"]) == sum(len(b.ucits) for b in blocks)
     assert all(len(q["ids"]) <= 10 for q in build_queries(ds))
+    # Watch list and research (D5-16): downloaded, never required, in no block.
+    assert extras and not any(by_id[x.id]["required"] for x in extras)
+    assert not {x.id for x in extras} & {c.listing for b in blocks for c in b.ucits}
 
 
 def test_splice_follows_each_layers_own_calendar_after_handover() -> None:
@@ -250,3 +254,15 @@ def test_splice_follows_each_layers_own_calendar_after_handover() -> None:
         {"index": index, "us_etf": _levels("2010-09-01", "2010-12-31", 0.0), "ucits": ucits}
     )
     assert list(joins(mix)["to"]) == ["ucits"]
+
+
+def test_extras_need_an_isin_to_be_watched_and_a_known_role(tmp_path: Path) -> None:
+    from rpp.universe.etf.registry import load_extras
+
+    f = tmp_path / "b.yaml"
+    f.write_text('watch:\n  - {id: "X GY Equity", group: g}\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="needs its ISIN"):
+        load_extras(f)
+    f.write_text('research:\n  - {id: "X Index", group: g, role: rate}\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="role must be"):
+        load_extras(f)

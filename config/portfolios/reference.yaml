@@ -1,0 +1,46 @@
+# Reference portfolios for the first backtests (step 5.6; Phase 2 §1.3, decision M2-02).
+# Weights are shares of the total portfolio, per sleeve, and must sum to 1.
+#
+# PROVISIONAL ETF BOOK (P0): the mandate fixes 80% ETFs with about 35% bonds inside them (72/28 in
+# total); the weights inside the book are not final. The construction study (step 5.7) replaces them.
+# * Shares: MSCI World (its country weights move with the market, so no hindsight about the US) and
+#   emerging markets at about their share of world shares (ASSUMPTION: 8 of 72).
+# * Bonds: PK decision D5-15 (2026-12-23): mainly EU and US, no emerging or other global markets, and
+#   little currency-hedging risk. Euro government bonds and US Treasuries hedged to EUR; the 20/8
+#   split is an ASSUMPTION.
+rebalance:
+  check: quarterly        # none | annual | semiannual | quarterly | monthly | daily
+  threshold_abs: null     # trade only if a weight is off by more than this (0.05 = 5 points)
+  threshold_rel: null     # ... or by more than this share of its target (0.20 = 20%)
+min_trade_eur: 500        # ASSUMPTION: smaller trades are skipped
+
+# Test periods (M2-05). A run starts on the first day all its blocks have daily prices.
+windows:
+  - {id: primary, label: "2015 onward (primary comparison)", start: 2015-01-01}
+  - {id: extended, label: "2005 onward (robustness, partly proxies)", start: 2005-01-01}
+subperiods:                       # Phase 2 §5.4
+  - {id: "2005-2012", start: 2004-12-31, end: 2012-12-31}
+  - {id: "2013-2021", start: 2012-12-31, end: 2021-12-31}
+  - {id: "2022 to date", start: 2021-12-31, end: null}
+# Return between two month-end or trough closes within the extended run. The 2000-02 replay belongs
+# to the stress scenarios (step 5.9): some block indices have only monthly prices in 2000.
+stress:
+  - {id: "2008 crisis", start: 2007-10-31, end: 2009-03-09}
+  - {id: "Covid 2020", start: 2020-02-19, end: 2020-03-23}
+  - {id: "Inflation 2022", start: 2021-12-31, end: 2022-12-30}
+
+portfolios:
+  - id: P0
+    label: "Primary control: 80% ETF book + 20% MSCI World in place of the shares"
+    provisional: true
+    sleeves:
+      etf: {EQ_GLOBAL: 0.44, EQ_EMERGING: 0.08, FI_EUR_GOVT: 0.20, FI_UST_EURH: 0.08}
+      stock: {EQ_GLOBAL: 0.20}      # the stock sleeve's stand-in: iShares Core MSCI World (M2-02)
+  - id: R1
+    label: "Reference: 100% global shares"
+    sleeves:
+      etf: {EQ_GLOBAL: 1.0}
+  - id: R2
+    label: "Reference: 60/40 global shares and bonds (a yardstick, so the global bond fund stays)"
+    sleeves:
+      etf: {EQ_GLOBAL: 0.60, FI_GLOBAL_AGG_EURH: 0.40}

@@ -12,7 +12,7 @@ from __future__ import annotations
 from datetime import date
 from pathlib import Path
 
-from rpp.universe.etf.registry import load_blocks
+from rpp.universe.etf.registry import load_blocks, load_extras
 from rpp.universe.etf.spec import universe_spec, universe_spec_text, year_ends
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,7 +22,8 @@ Step 5.4a ETF universe download: every block layer (index -> US ETF -> UCITS lis
 cash (D5-02), HICP (D5-01), the US rate for the hedge carry (D5-10) and year-end fund holdings
 for the overlap analysis.
 Long daily ranges are split into 10-year windows and 10-id batches (BQL size limit, 2026-12-21).
-US ETF proxies are optional (required: false): a gap there only warns."""
+US ETF proxies are optional (required: false): a gap there only warns. So are the watch list
+(EUR AAA CLO funds) and the research series (US loans), which no portfolio uses (D5-16)."""
 
 
 def main() -> None:
@@ -32,6 +33,7 @@ def main() -> None:
         name="etf-universe",
         start=date(1999, 12, 1),
         holdings_dates=year_ends(date(2015, 1, 1), date(2025, 12, 31)),
+        extras=load_extras(ROOT / "config/universe/etf-blocks.yaml"),
     )
     out = ROOT / "config/bquant/etf-universe.yaml"
     out.write_text(universe_spec_text(spec, HEADER), encoding="utf-8")
