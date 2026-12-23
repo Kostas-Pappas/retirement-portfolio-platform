@@ -54,6 +54,13 @@ def test_registry_rejects_bad_config(tmp_path: Path) -> None:
         "     ucits: [{isin: IE00B4L5Y983, listing: E GY Equity, cleared: [2020-03-16]}]}\n"
     )
     assert load_blocks(bad)[0].ucits[0].cleared == ("2020-03-16",)
+    bad.write_text(
+        "blocks:\n"
+        "  - {id: A, group: equity, index: {id: X}, index_te_budget: 4,\n"
+        "     ucits: [{isin: IE00B4L5Y983, listing: E GY Equity}]}\n"
+    )
+    with pytest.raises(ValueError, match="not a yearly fraction"):
+        load_blocks(bad)
 
 
 # ---- scoring -------------------------------------------------------------------------------

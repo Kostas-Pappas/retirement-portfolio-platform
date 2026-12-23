@@ -107,6 +107,10 @@ def test_gate_fails_when_a_proxy_does_not_track_the_fund() -> None:
     assert not gate.loc["EQ: index TE vs fund <= 2.5%/y", "result"]
     assert gate.loc["EQ: index TE vs fund <= 2.5%/y", "severity"] == "fail"
     assert gate.loc["EQ: index weekly corr >= 0.8", "severity"] == "warn"
+    # A block's own index budget (D5-12) replaces the one for its proxy type, and is shown.
+    own = gate_checks({"EQ": h}, pd.DataFrame(), {"EQ": "equity"}, {"EQ": 0.40})
+    row = own.set_index("check").loc["EQ: index TE vs fund <= 40.0%/y"]
+    assert row["result"] and "budget set for this block" in row["detail"]
 
 
 def test_gate_lists_blocks_that_are_late_or_sparse_from_2000() -> None:

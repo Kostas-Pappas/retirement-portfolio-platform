@@ -151,7 +151,8 @@ def build_report(blocks: list[Block], data: UniverseData, as_of: pd.Timestamp) -
         except ValueError as e:
             errors[b.id] = str(e)
     summary = pd.DataFrame([history_summary(h) for h in hist.values()])
-    gate = gate_checks(hist, overlap, {b.id: b.group for b in blocks})
+    gate = gate_checks(hist, overlap, {b.id: b.group for b in blocks},
+                       {b.id: b.index_te_budget for b in blocks if b.index_te_budget})  # fmt: skip
     return UniverseReport(scores, overlap, odate, hist, summary, errors, gate)
 
 
@@ -188,6 +189,7 @@ def gate_checks(
     hist: dict[str, BlockHistory],
     overlap: pd.DataFrame,
     groups: dict[str, str] | None = None,
+    index_budgets: dict[str, float] | None = None,
 ) -> pd.DataFrame:
     """Real-data checks of the 5.4a gate (the synthetic ones are unit tests)."""
     rows: list[tuple[str, str, str, bool, str]] = []
@@ -229,9 +231,10 @@ def gate_checks(
                 add(f"{k}: {layer} TE vs fund measurable", "exposure", "warn", False,
                     "under 26 shared weeks")  # fmt: skip
             else:
-                budget = budget_for(layer)
-                add(f"{k}: {layer} TE vs fund <= {budget:.1%}/y", "exposure", "fail",
-                    te <= budget, f"{te:.2%}")  # fmt: skip
+                own = (index_budgets or {}).get(k) if layer == "index" else None
+                budget = own or budget_for(layer)
+                add(f"{k}: {layer} TE vs fund <= {budget:.1%}/y", "exposure", "fail", te <= budget,
+                    f"{te:.2%}" + (" (budget set for this block)" if own else ""))  # fmt: skip
             add(f"{k}: {layer} weekly corr >= {MIN_PROXY_CORR}", "exposure", "warn",
                 corr >= MIN_PROXY_CORR, f"{corr:.3f}")  # fmt: skip
             ex = h.exposure.get(layer, {})

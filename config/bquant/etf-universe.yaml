@@ -131,11 +131,6 @@ securities:
   role: index
   block: EQ_JAPAN
   layer: index
-- id: EWJ US Equity
-  role: etf_listing
-  block: EQ_JAPAN
-  layer: us_etf
-  required: false
 - id: EUNN GY Equity
   role: etf_listing
   block: EQ_JAPAN

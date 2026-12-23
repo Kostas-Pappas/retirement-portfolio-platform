@@ -52,7 +52,11 @@ blocks:
     group: equity
     label: "Japan"
     index: {id: "NDDUJN Index", label: "MSCI Japan Net TR USD"}
-    us_etf: {id: "EWJ US Equity", label: "iShares MSCI Japan ETF"}
+    # PK decision D5-12: the top-scored XMJP, with the index before it instead of EWJ (TE 13.9%/y
+    # over 2008-2011), and an index TE budget of 4% in the gate (measured 3.85%, same period).
+    us_etf: null
+    implementation: "XMJP GY Equity"
+    index_te_budget: 0.04
     ucits:
       - {isin: IE00B4L5YX21, listing: "EUNN GY Equity", label: "iShares Core MSCI Japan IMI (Acc)",
          benchmark: "MIMUJPNN Index"}  # MSCI Japan IMI Net TR USD (fund_benchmark_prim)
