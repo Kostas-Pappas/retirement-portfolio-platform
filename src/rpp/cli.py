@@ -253,17 +253,17 @@ def _backtest(args: argparse.Namespace) -> int:
 def _study(args: argparse.Namespace) -> int:
     from rpp.research.methods import load_methods, run_methods, write_methods
     from rpp.research.overlays import load_overlays, run_overlays, write_overlays
-    from rpp.research.study import load_study, run_study, write_study
+    from rpp.research.study import load_study, run_study, study_kind, write_study
     from rpp.storage.hashing import sha256_file
 
     files = _config_files(args.config, study=args.study)
     if files is None:
         return 2
     ws = Workspace(root=args.root.resolve())
-    text = "\n" + files["study"].read_text(encoding="utf-8")
-    methods = load_methods(files["study"]) if "\nmethods:" in text else None
-    overlays = load_overlays(files["study"]) if "\nvolatility_target:" in text else None
-    mixes = None if methods or overlays else load_study(files["study"])
+    kind = study_kind(files["study"])
+    methods = load_methods(files["study"]) if kind == "methods" else None
+    overlays = load_overlays(files["study"]) if kind == "overlays" else None
+    mixes = load_study(files["study"]) if kind == "mixes" else None
     plan = methods or overlays or mixes
     assert plan is not None
     blocks = plan.blocks

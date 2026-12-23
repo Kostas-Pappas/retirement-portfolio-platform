@@ -206,7 +206,7 @@ def run_overlays(
     cap = x.capital_eur
 
     # Volatility target.
-    weekly = weekly_returns(x.histories, list(study.control))
+    weekly = weekly_returns(x.histories, list(study.control), min(run.start.values()))
     mix = weekly @ pd.Series(study.control).reindex(weekly.columns)
     log: list[dict[str, Any]] = []
     vol_rows, vol_judged = [], []

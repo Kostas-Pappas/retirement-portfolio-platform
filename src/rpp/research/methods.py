@@ -142,16 +142,19 @@ def load_methods(path: Path) -> MethodStudy:
     )  # fmt: skip
 
 
-def weekly_returns(histories: Mapping[str, BlockHistory], blocks: Sequence[str]) -> pd.DataFrame:
+def weekly_returns(
+    histories: Mapping[str, BlockHistory], blocks: Sequence[str], start: date
+) -> pd.DataFrame:
     """Friday to Friday, from the first day on which every block has frequent prices. Index levels
-    that only repeat a month-end are not prices."""
+    that only repeat a month-end are not prices. Only gaps before ``start``, the first day of the
+    backtests, count: a later one must not change what was known earlier."""
     first = []
     levels = {}
     for b in blocks:
         s = histories[b].series
         real = s.index[~((s["layer"] == "index") & s.index.isin(histories[b].repeated))]
         gaps = real.to_series().diff().dt.days
-        late = gaps.index[gaps > MAX_GAP_DAYS]
+        late = gaps.index[(gaps > MAX_GAP_DAYS) & (gaps.index <= pd.Timestamp(start))]
         first.append(late[-1] if len(late) else real[0])
         levels[b] = s["level"]
     lv = pd.DataFrame(levels).ffill()
@@ -192,7 +195,7 @@ def run_methods(
         if key not in known:
             names = tuple(blocks_of(books))
             if names not in weekly:
-                weekly[names] = weekly_returns(x.histories, names)
+                weekly[names] = weekly_returns(x.histories, names, min(run.start.values()))
             got = window(weekly[names], pd.Timestamp(day), v.settings)
             sol = solve(study, m, v.settings, books, got.to_numpy(float))
             known[key] = sol.weights
@@ -262,7 +265,8 @@ def run_methods(
     tables = {
         "methods": pd.DataFrame(results), "comparisons": pd.DataFrame(against),
         "effects": pd.DataFrame(effects), "decisions": pd.DataFrame(changes),
-        "weights": pd.DataFrame(log), "instability": _instability(study, x),
+        "weights": pd.DataFrame(log),
+        "instability": _instability(study, x, min(run.start.values())),
         "overfitting": _overfitting(study, run, done), "trials": run.trials(),
     }  # fmt: skip
     return tables, dict(run.start)
@@ -275,10 +279,10 @@ def _average(outcomes: Sequence[Outcome]) -> Outcome:
     return replace(outcomes[0], real_months=np.expm1(logs.mean(axis=1)), row=row)
 
 
-def _instability(study: MethodStudy, x: Inputs) -> pd.DataFrame:
+def _instability(study: MethodStudy, x: Inputs, start: date) -> pd.DataFrame:
     """Spread of the weights when the weeks behind them are redrawn in blocks."""
     k = study.instability
-    weekly = weekly_returns(x.histories, blocks_of(study.books))
+    weekly = weekly_returns(x.histories, blocks_of(study.books), start)
     rows = []
     for day in k.dates:
         got = window(weekly, pd.Timestamp(day), study.settings).to_numpy(float)

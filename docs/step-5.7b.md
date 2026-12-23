@@ -29,9 +29,11 @@ At the start and every quarter a method sees only the weeks that ended before th
 ## Assumptions
 1. The funds left out, the half-lives, three factors and the half-and-half average are in the study file with their reasons. They were not tuned.
 2. Weeks run from Friday to Friday, at closing prices from different time zones.
-3. The Deflated Sharpe Ratio counts similar trials as separate ones and compares P0, which was not chosen from them.
+3. The Deflated Sharpe Ratio counts similar trials as separate ones. The review checked this on made-up trials as alike as these: 5 to 6% false alarms where 5% are expected. It is reported for P0, which was not chosen from the trials.
 4. Year-20 wealth is read as in part 1. Its 90% interval holds the truth about 86% of the time.
 5. The order "plan first, results later" is stated by the author: both were local commits. The report shows the SHA-256 of the study file.
+
+6. **Funds are chosen with today's scores**, not with those of the past. The review tried data cut at April 2012: another Europe fund came first and one weight moved by 0.8 points.
 
 ## Not covered
 Risk parity, maximum diversification, hierarchical risk parity, a volatility target and the hedging study come in part 3 (`docs/step-5.7c.md`). Return forecasts are not used anywhere.

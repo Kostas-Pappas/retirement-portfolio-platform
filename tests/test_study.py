@@ -23,6 +23,7 @@ from rpp.research.study import (
     less_risk,
     load_study,
     run_study,
+    study_kind,
     write_study,
 )
 from rpp.storage.runs import RunStore
@@ -191,3 +192,15 @@ def test_small_study_runs_is_logged_and_published(writer: tuple[RunStore, object
         folder = run.publish({})
     assert (folder / "tables/trials.csv").is_file()
     assert "Outcome under the rules fixed beforehand" in md
+
+
+def test_study_kind_is_named_or_recognised(tmp_path: Path) -> None:
+    for name, kind in (("a", "mixes"), ("b", "methods"), ("c-methods", "methods"),
+                       ("c-overlays", "overlays")):  # fmt: skip
+        assert study_kind(REPO / f"config/research/step-5.7{name}.yaml") == kind
+    f = tmp_path / "x.yaml"
+    f.write_text("kind: overlays\n")
+    assert study_kind(f) == "overlays"
+    f.write_text("kind: other\n")
+    with pytest.raises(ValueError, match="unknown kind"):
+        study_kind(f)
