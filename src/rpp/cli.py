@@ -216,7 +216,10 @@ def _publish(
     with store, store.begin(kind) as run:
         for name, f in files.items():
             run.write_bytes(f"config/{name}.yaml", f.read_bytes())
-        md = write(run, f"data to {x.end}, runs {', '.join(ingests)}")
+        source = f"data to {x.end}, runs {', '.join(ingests)}"
+        if "study" in files:  # shows which rules were in force, for a check against the history
+            source += f", study file SHA-256 {sha256_file(files['study'])}"
+        md = write(run, source)
         folder = run.publish(
             {
                 "ingest_runs": ingests,

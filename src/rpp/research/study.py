@@ -273,6 +273,7 @@ def judge(study: Judging, capital: float, a: Outcome, b: Outcome) -> dict[str, A
     starts = lead.rolling(12 * ROLLING_YEARS).sum().dropna()
     return row | {
         "verdict": verdict.value,
+        # Information only: no rule uses it.
         "verdict_other_blocks": all(o.verdict(study.hurdle_eur) is verdict for o in others),
         "better_10y_starts": float((starts > 0).mean()) if len(starts) else float("nan"),
         "d_max_drawdown": a.row["max_drawdown"] - b.row["max_drawdown"],
@@ -448,6 +449,8 @@ def markdown(rep: StudyReport, source: str) -> str:
                 "", table(part("rebalancing").dropna(subset=["verdict"]),
                           {"rule": "", **against}),
                 "", "### Rebalancing with cash flows", "",
+                "No verdict: how often withdrawals fall short of the floor needs the simulated "
+                "paths of step 5.10.", "",
                 table(part("cash_flows"), {"cash_flow": "", "rule": "", "end_real_eur": ",.0f",
                                            "irr": ".2%", "max_drawdown": ".1%",
                                            "drift_mean": ".1%", "drift_max": ".1%"})]  # fmt: skip
