@@ -15,7 +15,11 @@ Conventions (see docs/step-5.3.md and docs/step-5.5.md):
   available then under the ingest rules). A record that becomes known later (a late dividend or
   split) is booked on the first day it is known, never earlier, so earlier days never change.
 * Order within a day (architecture §4.1): splits -> dividends (entitlements, then payments) ->
-  contributions -> Greek tax due -> orders (in the order given) -> valuation.
+  contributions -> cash raised by the policy (withdrawals, Greek tax) -> withdrawals -> Greek tax
+  due -> orders (in the order given) -> the policy's orders -> valuation.
+* A :class:`Policy` (step 5.6) decides trades day by day. It sees the values at the previous close
+  and the cash of the day; its trades are filled at the day's close, moved by its spread.
+* A contribution with a negative amount is a withdrawal.
 * Dividend entitlement on the ex-date = gross per unit x units of each lot at the close of the
   business day before the ex-date. Withholding is accrued with the entitlement, so the
   receivable is carried in NAV net of withholding; payment moves it to cash.
@@ -34,8 +38,9 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
-from typing import Any
+from typing import Any, Protocol
 
+import numpy as np
 import pandas as pd
 
 from rpp.costs.ibkr import CostSchedule
@@ -63,7 +68,7 @@ class Instrument:
 class Contribution:
     date: date
     currency: str
-    amount: float
+    amount: float  # < 0: a withdrawal
 
 
 @dataclass(frozen=True)
@@ -83,6 +88,27 @@ class Trade:
 
 
 Order = Contribution | FxOrder | Trade
+
+
+@dataclass(frozen=True)
+class View:
+    """What a policy may see on ``day`` before it trades."""
+
+    day: date
+    previous: date | None  # the ledger day before, whose closes the values use
+    # EUR value per instrument at the previous close, for the units held now
+    values: Mapping[str, float]
+    units: Mapping[str, float]
+    cash_eur: float
+    closes: Mapping[str, float]  # the day's close, only for instruments that trade; the fill price
+
+
+class Policy(Protocol):
+    def raise_cash(self, view: View, need_eur: float) -> list[Trade]:
+        """Sales that bring in at least ``need_eur`` EUR after costs."""
+
+    def orders(self, view: View) -> list[Trade]:
+        """The day's trades; sales come first."""
 
 
 @dataclass
@@ -116,7 +142,10 @@ class MarketData:
         ccy = px["currency"] if "currency" in px.columns else pd.Series(None, index=px.index)
         px["_ccy"] = ccy.where(ccy.notna() & ccy.ne(""))
         self._px = px
+        # Per instrument and wanted currency: value dates, availability and closes as arrays,
+        # sorted by value date, then ingest time.
         self._by_id = {str(k): g.reset_index(drop=True) for k, g in px.groupby("id")}
+        self._arrays: dict[tuple[str, str | None], tuple[Any, Any, Any]] = {}
         self._div = dividends if dividends is not None else pd.DataFrame()
         self._spl = splits if splits is not None else pd.DataFrame()
 
@@ -140,15 +169,27 @@ class MarketData:
     ) -> tuple[date, float]:
         """The latest close on or before ``d`` known at ``known_at`` (latest vintage); with
         ``currency``, closes quoted in another currency are not used."""
-        g = self._by_id.get(sid)
-        if g is not None:
-            ok = (g["value_date"] <= d) & (g["_avail"] <= pd.Timestamp(known_at))
-            if currency is not None:
-                ok &= g["_ccy"].isna() | g["_ccy"].eq(currency)
-            if ok.any():
-                last = g[ok].iloc[-1]  # sorted by value_date, then ingested_at
-                return last["value_date"], float(last["value"])
+        dates, avail, values = self._series(sid, currency)
+        k = pd.Timestamp(known_at).tz_convert("UTC").tz_localize(None).to_datetime64()
+        i = int(np.searchsorted(dates, np.datetime64(d, "D"), side="right")) - 1
+        while i >= 0:  # the newest row on or before d that was known by then
+            if avail[i] <= k:
+                return dates[i].item(), float(values[i])
+            i -= 1
         raise LookupError(f"no close for {sid} on or before {d} known at {known_at.isoformat()}")
+
+    def _series(self, sid: str, currency: str | None) -> tuple[Any, Any, Any]:
+        key = (sid, currency)
+        if key not in self._arrays:
+            g = self._by_id.get(sid, self._px.iloc[:0])
+            if currency is not None:
+                g = g[g["_ccy"].isna() | g["_ccy"].eq(currency)]
+            # Rows of unknown availability are never usable.
+            g = g[g["_avail"].notna()]
+            avail = pd.DatetimeIndex(g["_avail"]).tz_localize(None).to_numpy("datetime64[ns]")
+            dates = np.array(g["value_date"].tolist(), dtype="datetime64[D]")
+            self._arrays[key] = (dates, avail, g["value"].to_numpy(dtype=float))
+        return self._arrays[key]
 
     def close(
         self,
@@ -179,7 +220,8 @@ def knowledge_time(d: date) -> datetime:
 
 @dataclass
 class LedgerResult:
-    daily: pd.DataFrame  # date, cash_EUR, cash_USD, units_<id>..., receivable_eur, nav_eur
+    # date, cash_EUR, cash_USD, units_<id>, value_<id> (EUR), receivable_eur, nav_eur, ...
+    daily: pd.DataFrame
     lots: pd.DataFrame  # date, lot_id, instrument, units, cost_ccy, cost_eur (end of day)
     journal: pd.DataFrame  # every booked event
     realised: pd.DataFrame  # date, lot_id, units, proceeds_eur, cost_eur, gain_eur, tax_eur
@@ -199,6 +241,8 @@ class Ledger:
     lots: list[Lot] = field(default_factory=list)
     receivables: list[Receivable] = field(default_factory=list)
     tax: TaxBook | None = None
+    max_stale_days: int = MAX_STALE_DAYS  # oldest close, in calendar days, used for valuation
+    daily_lots: bool = True  # False: the lot table holds the last day only (long backtests)
 
     def __post_init__(self) -> None:
         self._inst = {i.id: i for i in self.instruments}
@@ -217,10 +261,13 @@ class Ledger:
         self._daily: list[dict[str, Any]] = []
         self._lot_rows: list[dict[str, Any]] = []
         self._lot_seq: dict[str, int] = {}
+        self._values: dict[str, float] = {}  # EUR per instrument at the last close
 
     # ---- helpers -------------------------------------------------------------------------
     def _fx(self, d: date, k: datetime, *, exact: bool = False) -> float:
-        return self.market.close(EURUSD_ID, d, k, max_stale_days=0 if exact else MAX_STALE_DAYS)
+        return self.market.close(
+            EURUSD_ID, d, k, max_stale_days=0 if exact else self.max_stale_days
+        )
 
     def _to_eur(self, amount: float, ccy: str, d: date, k: datetime) -> float:
         return amount if ccy == "EUR" else amount / self._fx(d, k)
@@ -300,7 +347,8 @@ class Ledger:
 
     def _contribution(self, o: Contribution) -> None:
         self.cash[o.currency] += o.amount
-        self._log(o.date, "contribution", amount=o.amount, currency=o.currency)
+        kind = "contribution" if o.amount >= 0 else "withdrawal"
+        self._log(o.date, kind, amount=o.amount, currency=o.currency)
 
     def _fx_order(self, o: FxOrder, k: datetime) -> None:
         rate = self._fx(o.date, k, exact=True)
@@ -330,6 +378,7 @@ class Ledger:
             lot = Lot(f"{inst.id}#{n}", inst.id, o.date, o.units, cost, cost / fx)
             self.lots.append(lot)
             self.cash[inst.currency] -= cost
+            self._values[inst.id] = self._values.get(inst.id, 0.0) + value / fx
             self._log(
                 o.date, "buy", instrument=inst.id, lot_id=lot.lot_id, units=o.units,
                 price=o.price, amount=-cost, currency=inst.currency, fees=fee,
@@ -340,6 +389,7 @@ class Ledger:
         if qty > self._units(inst.id) + UNIT_EPS:
             raise ValueError(f"{o.date}: selling {qty} {inst.id}, only {self._units(inst.id)} held")
         self.cash[inst.currency] += value - fee
+        self._values[inst.id] = self._values.get(inst.id, 0.0) * (1 - qty / self._units(inst.id))
         method = self.tax.scenario.lot_method if self.tax is not None else LotMethod.FIFO
         for part in relieve([x for x in self.lots if x.instrument == inst.id], qty, method):
             proceeds_eur = (part.units * o.price - fee * part.units / qty) / fx
@@ -390,17 +440,20 @@ class Ledger:
             row[f"cash_{c}"] = self.cash[c]
         pos = 0.0
         latent: dict[str, float] = {}
+        self._values = dict.fromkeys(self._inst, 0.0)
         for inst in self.instruments:
             units = self._units(inst.id)
             row[f"units_{inst.id}"] = units
             if units > UNIT_EPS:
                 close = self.market.close(
-                    inst.id, d, k, max_stale_days=MAX_STALE_DAYS, currency=inst.currency
+                    inst.id, d, k, max_stale_days=self.max_stale_days, currency=inst.currency
                 )
                 value = units * close / (fx if inst.currency == "USD" else 1)
                 pos += value
+                self._values[inst.id] = value
                 cost = sum(x.cost_eur for x in self.lots if x.instrument == inst.id)
                 latent[inst.id] = value - cost
+        row |= {f"value_{sid}": v for sid, v in self._values.items()}
         rec = sum(
             (r.gross - r.withholding) / (fx if r.currency == "USD" else 1) for r in self.receivables
         )
@@ -418,11 +471,27 @@ class Ledger:
         row["nav_before_tax_eur"] = nav + owed + self._tax_paid
         self._daily.append(row)
         self._history[d] = {lot.lot_id: lot.units for lot in self.lots}
+        if self.daily_lots:
+            self._add_lot_rows(d)
+
+    def _add_lot_rows(self, d: date) -> None:
         for lot in self.lots:
             self._lot_rows.append({"date": d, **asdict(lot)})
 
+    def _view(self, d: date, k: datetime, previous: date | None) -> View:
+        closes = {}
+        for inst in self.instruments:
+            try:
+                closes[inst.id] = self.market.close(inst.id, d, k, currency=inst.currency)
+            except LookupError:
+                continue
+        units = {sid: self._units(sid) for sid in self._inst}
+        return View(d, previous, dict(self._values), units, self.cash["EUR"], closes)
+
     # ---- driver --------------------------------------------------------------------------
-    def run(self, orders: Sequence[Order], start: date, end: date) -> LedgerResult:
+    def run(
+        self, orders: Sequence[Order], start: date, end: date, policy: Policy | None = None
+    ) -> LedgerResult:
         ids = [i.id for i in self.instruments]
         by_day: dict[date, list[Order]] = {}
         for o in orders:
@@ -431,12 +500,23 @@ class Ledger:
         missing = sorted(set(by_day) - set(days))
         if missing:
             raise ValueError(f"orders on days without prices: {missing}")
+        previous: date | None = None
         for d in days:
             k = knowledge_time(d)
             self._splits(d, k)
             self._dividends(d, k)
             day = by_day.get(d, [])
-            for c in [o for o in day if isinstance(o, Contribution)]:
+            flows = [o for o in day if isinstance(o, Contribution)]
+            for c in [o for o in flows if o.amount >= 0]:
+                self._contribution(c)
+            out = [o for o in flows if o.amount < 0]
+            if policy is not None:
+                due = sum(a.tax_eur for a in self.tax.due(d)) if self.tax is not None else 0.0
+                need = due - sum(o.amount for o in out if o.currency == "EUR") - self.cash["EUR"]
+                if need > 0:
+                    for t in policy.raise_cash(self._view(d, k, previous), need):
+                        self._trade(t, k)
+            for c in out:
                 self._contribution(c)
             self._pay_tax(d)
             for o in day:
@@ -444,10 +524,16 @@ class Ledger:
                     self._fx_order(o, k)
                 elif isinstance(o, Trade):
                     self._trade(o, k)
+            if policy is not None:
+                for t in policy.orders(self._view(d, k, previous)):
+                    self._trade(t, k)
             for ccy in CURRENCIES:
                 if self.cash[ccy] < -0.005:
                     raise ValueError(f"{d}: negative {ccy} cash {self.cash[ccy]:.2f}")
             self._value(d, k)
+            previous = d
+        if not self.daily_lots and previous is not None:
+            self._add_lot_rows(previous)
         return LedgerResult(
             daily=pd.DataFrame(self._daily),
             lots=pd.DataFrame(self._lot_rows),

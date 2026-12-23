@@ -24,6 +24,8 @@ dev = [
     "ruff>=0.6",
     "mypy>=1.11",
     "types-PyYAML",
+    "quantstats>=0.0.81",  # independent check of the performance and risk figures, tests only
+    "scipy<1.18",  # needed by quantstats; 1.18 requires numpy 2 (floor: numpy 1.26, A3-13)
 ]
 
 [project.scripts]

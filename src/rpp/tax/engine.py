@@ -159,9 +159,13 @@ class TaxBook:
         now = self._assess(self._year, self._cur)[0].tax_eur
         return self._assess(self._year, y)[0].tax_eur - now
 
-    def pay_due(self, d: date) -> list[Assessment]:
-        """Assessments to pay on ledger day ``d`` (due on or before it); they leave the debt."""
+    def due(self, d: date) -> list[Assessment]:
+        """Assessments to pay on ledger day ``d`` (due on or before it)."""
         self.advance(d)
-        due = [a for a in self.unpaid if a.due <= d]
+        return [a for a in self.unpaid if a.due <= d]
+
+    def pay_due(self, d: date) -> list[Assessment]:
+        """As :meth:`due`; they leave the debt."""
+        due = self.due(d)
         self.unpaid = [a for a in self.unpaid if a.due > d]
         return due

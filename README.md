@@ -2,7 +2,7 @@
 
 A private research platform for building, backtesting, optimising and stress-testing a EUR retirement portfolio. It compares an 80% ETF / 20% conviction-stock portfolio against a 100% ETF control, for a Greek tax resident investing through IBKR.
 
-**Status:** Phase 5, step 5.3 (minimal ledger and the first hard gate). See `docs/step-5.3.md`; data pulls are in `docs/step-5.2.md`.
+**Status:** Phase 5, step 5.6 (backtest, performance and risk figures). Each step has a note in `docs/`.
 The controlling specification is the frozen baseline `2026-12-09-v1.0.1`, kept in the project files rather than in this repository.
 
 ## Setup (any PC: no database service, no Docker)
@@ -40,6 +40,12 @@ uv sync --locked
 uv run rpp gate53 C:\rpp-gate53     # any new, empty folder
 ```
 It prints PASS or FAIL for the six checks of architecture §11 and writes `gate53_report.md` in that folder.
+
+## Backtests (step 5.6)
+```bash
+uv run rpp backtest ./workspace
+```
+It runs the portfolios in `config/portfolios/reference.yaml` on the ingested universe bundle, prints the report and saves everything as one run. See `docs/step-5.6.md`.
 
 ## Development
 ```bash
