@@ -1,10 +1,10 @@
-"""Minimal daily position, cash and tax-lot ledger (step 5.3).
+"""Daily position, cash and tax-lot ledger (step 5.3), with Greek tax per scenario (step 5.5).
 
-Scope is the spreadsheet fixture of the Phase 4 specification §3.1: contributions, buys and
-sells of EUR and USD listings with IBKR costs, EUR->USD conversions, dividend entitlement and
-payment with source withholding per lot, splits, FIFO lot relief and end-of-day EUR valuation.
+Events: contributions, buys and sells of EUR and USD listings with IBKR costs, EUR->USD
+conversions, dividend entitlement and payment with source withholding per lot, splits, lot relief,
+yearly Greek tax and end-of-day EUR valuation.
 
-Conventions (see docs/step-5.3.md):
+Conventions (see docs/step-5.3.md and docs/step-5.5.md):
 
 * Prices are **unadjusted** closes (``px_last``); corporate actions are explicit events.
 * The ledger runs on every day any held listing trades. A listing whose market is shut that day
@@ -15,13 +15,17 @@ Conventions (see docs/step-5.3.md):
   available then under the ingest rules). A record that becomes known later (a late dividend or
   split) is booked on the first day it is known, never earlier, so earlier days never change.
 * Order within a day (architecture §4.1): splits -> dividends (entitlements, then payments) ->
-  contributions -> orders (in the order given) -> valuation.
+  contributions -> Greek tax due -> orders (in the order given) -> valuation.
 * Dividend entitlement on the ex-date = gross per unit x units of each lot at the close of the
   business day before the ex-date. Withholding is accrued with the entitlement, so the
   receivable is carried in NAV net of withholding; payment moves it to cash.
 * Lot cost includes buy costs; sell costs reduce proceeds and are shared across the relieved
-  lots by units. Lots are relieved FIFO (provisional, pending tax checklist item 16). Under
-  TAX-BASE the realised gain is recorded with tax 0.
+  lots by units. Lots are relieved by the tax scenario's method; without a scenario, FIFO.
+* With a :class:`~rpp.tax.engine.TaxBook`, ``nav_eur`` is after Greek tax: tax owed is a debt from
+  the day it arises and is paid from EUR cash. ``nav_before_tax_eur`` adds back the tax owed and
+  paid so far (not what that money would have earned). ``latent_tax_eur`` is the further tax if all
+  positions were sold at the close; it is shown, not deducted. Source withholding is in both NAVs.
+  Without a tax book no Greek tax is computed, and the two NAVs are equal.
 * USD lots carry EUR cost at the trade date's EURUSD; proceeds use the sale date's EURUSD.
 """
 
@@ -36,10 +40,11 @@ import pandas as pd
 
 from rpp.costs.ibkr import CostSchedule
 from rpp.data.pit.access import as_of
+from rpp.tax.engine import TaxBook
+from rpp.tax.lots import UNIT_EPS, Lot, LotMethod, relieve
 
 EURUSD_ID = "EURUSD Curncy"
 CURRENCIES = ("EUR", "USD")
-UNIT_EPS = 1e-9
 MAX_STALE_DAYS = 6  # valuation may carry a close over a market holiday, never longer
 
 
@@ -50,6 +55,8 @@ class Instrument:
     market: str  # cost schedule: "EU" or "US"
     withholding_rate: float = 0.0  # source withholding on dividends
     label: str = ""
+    # Country of the company, for shares only: stamp duty and transaction taxes apply.
+    share_country: str = ""
 
 
 @dataclass(frozen=True)
@@ -76,16 +83,6 @@ class Trade:
 
 
 Order = Contribution | FxOrder | Trade
-
-
-@dataclass
-class Lot:
-    lot_id: str
-    instrument: str
-    open_date: date
-    units: float
-    cost_ccy: float  # total cost incl. buy costs, in the instrument's currency
-    cost_eur: float
 
 
 @dataclass
@@ -187,6 +184,7 @@ class LedgerResult:
     journal: pd.DataFrame  # every booked event
     realised: pd.DataFrame  # date, lot_id, units, proceeds_eur, cost_eur, gain_eur, tax_eur
     withholding: pd.DataFrame  # pay_date, lot_id, gross, withholding, net, currency, *_eur
+    tax: pd.DataFrame  # one row per closed tax year with its assessment and payment date
 
     def tables(self) -> dict[str, pd.DataFrame]:
         return {k: v for k, v in asdict(self).items() if isinstance(v, pd.DataFrame)}
@@ -200,9 +198,16 @@ class Ledger:
     cash: dict[str, float] = field(default_factory=lambda: dict.fromkeys(CURRENCIES, 0.0))
     lots: list[Lot] = field(default_factory=list)
     receivables: list[Receivable] = field(default_factory=list)
+    tax: TaxBook | None = None
 
     def __post_init__(self) -> None:
         self._inst = {i.id: i for i in self.instruments}
+        if self.tax is not None:
+            missing = sorted(set(self._inst) - set(self.tax.profiles))
+            if missing:
+                raise ValueError(f"no tax profile for {missing}")
+        self._tax_paid = 0.0
+        self._tax_rows: list[dict[str, Any]] = []
         self._history: dict[date, dict[str, float]] = {}  # lot units at each close
         self._booked_div: set[tuple[str, date, str]] = set()
         self._booked_split: set[tuple[str, date]] = set()
@@ -274,13 +279,18 @@ class Ledger:
             self.cash[rec.currency] += net
             self.receivables.remove(rec)
             fx = 1.0 if rec.currency == "EUR" else self._fx(d, k)
+            greek = 0.0
+            if self.tax is not None:
+                greek = self.tax.record_distribution(
+                    d, rec.instrument, rec.gross / fx, rec.withholding / fx
+                )
             self._wht.append(
                 {
                     "pay_date": d, "instrument": rec.instrument, "lot_id": rec.lot_id,
                     "ex_date": rec.ex_date, "units": rec.units, "currency": rec.currency,
                     "gross": rec.gross, "withholding": rec.withholding, "net": net,
                     "gross_eur": rec.gross / fx, "withholding_eur": rec.withholding / fx,
-                    "net_eur": net / fx,
+                    "net_eur": net / fx, "greek_tax_eur": greek,
                 }
             )  # fmt: skip
             self._log(
@@ -295,20 +305,23 @@ class Ledger:
     def _fx_order(self, o: FxOrder, k: datetime) -> None:
         rate = self._fx(o.date, k, exact=True)
         usd = o.eur_amount * rate
-        fee = self.costs.fx.cost_eur(usd, rate)
+        fee = self.costs.fx_cost_eur(usd, rate)
         self.cash["EUR"] -= o.eur_amount + fee
         self.cash["USD"] += usd
         self._log(o.date, "fx", amount=o.eur_amount, currency="EUR", usd=usd, rate=rate, fees=fee)
 
     def _trade(self, o: Trade, k: datetime) -> None:
         inst = self._inst[o.instrument]
-        try:
-            self.market.close(inst.id, o.date, k, currency=inst.currency)  # must trade that day
+        try:  # must trade that day
+            close = self.market.close(inst.id, o.date, k, currency=inst.currency)
         except LookupError:
             raise ValueError(f"{o.date}: {inst.id} has no close that day; cannot trade") from None
         sell = o.units < 0
-        fee = self.costs.for_market(inst.market).cost(o.units, o.price, sell=sell)
+        fee = self.costs.order_cost(inst.market, o.units, o.price, sell=sell)
         value = abs(o.units) * o.price
+        duty = self.costs.transaction_tax(inst.share_country, value, sell=sell)
+        spread = o.units * (o.price - close)  # paid through the price, against the close
+        fee += duty
         fx = 1.0 if inst.currency == "EUR" else self._fx(o.date, k)
         if not sell:
             n = self._lot_seq.get(inst.id, 0) + 1
@@ -320,35 +333,54 @@ class Ledger:
             self._log(
                 o.date, "buy", instrument=inst.id, lot_id=lot.lot_id, units=o.units,
                 price=o.price, amount=-cost, currency=inst.currency, fees=fee,
+                transaction_tax=duty, spread_cost=spread,
             )  # fmt: skip
             return
         qty = -o.units
         if qty > self._units(inst.id) + UNIT_EPS:
             raise ValueError(f"{o.date}: selling {qty} {inst.id}, only {self._units(inst.id)} held")
         self.cash[inst.currency] += value - fee
-        remaining = qty
-        for lot in [x for x in self.lots if x.instrument == inst.id]:  # FIFO: oldest first
-            if remaining <= UNIT_EPS:
-                break
-            take = min(lot.units, remaining)
-            share = take / lot.units
-            cost_eur, cost_ccy = lot.cost_eur * share, lot.cost_ccy * share
-            proceeds_eur = (take * o.price - fee * take / qty) / fx
+        method = self.tax.scenario.lot_method if self.tax is not None else LotMethod.FIFO
+        for part in relieve([x for x in self.lots if x.instrument == inst.id], qty, method):
+            proceeds_eur = (part.units * o.price - fee * part.units / qty) / fx
+            gain = proceeds_eur - part.cost_eur
+            rate = self.tax.record_gain(o.date, inst.id, gain) if self.tax is not None else 0.0
             self._realised.append(
                 {
-                    "date": o.date, "instrument": inst.id, "lot_id": lot.lot_id, "units": take,
-                    "proceeds_eur": proceeds_eur, "cost_eur": cost_eur,
-                    "gain_eur": proceeds_eur - cost_eur, "tax_eur": 0.0, "method": "FIFO",
+                    "date": o.date, "instrument": inst.id, "lot_id": part.lot_id,
+                    "units": part.units, "proceeds_eur": proceeds_eur, "cost_eur": part.cost_eur,
+                    # tax before losses are set off, which happens per year (table ``tax``)
+                    "gain_eur": gain, "tax_eur": rate * max(gain, 0.0), "tax_rate": rate,
+                    "method": method.name,
                 }
             )  # fmt: skip
-            lot.units -= take
-            lot.cost_eur -= cost_eur
-            lot.cost_ccy -= cost_ccy
-            remaining -= take
         self.lots = [x for x in self.lots if x.units > UNIT_EPS]
         self._log(
             o.date, "sell", instrument=inst.id, units=o.units, price=o.price,
             amount=value - fee, currency=inst.currency, fees=fee,
+            transaction_tax=duty, spread_cost=spread,
+        )  # fmt: skip
+
+    def _pay_tax(self, d: date) -> None:
+        if self.tax is None:
+            return
+        for a in self.tax.pay_due(d):
+            self.cash["EUR"] -= a.tax_eur
+            self._tax_paid += a.tax_eur
+            self._tax_rows.append({"year": a.year, "paid": d})
+            self._log(d, "greek_tax", amount=-a.tax_eur, currency="EUR", tax_year=a.year)
+
+    def _tax_table(self) -> pd.DataFrame:
+        if self.tax is None:
+            return pd.DataFrame()
+        paid = {r["year"]: r["paid"] for r in self._tax_rows}
+        done = [(a, False) for a in self.tax.closed]
+        cur = self.tax.current()
+        if cur is not None:
+            done.append((cur, True))
+        return pd.DataFrame(
+            [{"scenario": self.tax.scenario.id.value, **asdict(a), "tax_eur": a.tax_eur,
+              "paid": paid.get(a.year), "year_open": is_open} for a, is_open in done]
         )  # fmt: skip
 
     def _value(self, d: date, k: datetime) -> None:
@@ -357,6 +389,7 @@ class Ledger:
         for c in CURRENCIES:
             row[f"cash_{c}"] = self.cash[c]
         pos = 0.0
+        latent: dict[str, float] = {}
         for inst in self.instruments:
             units = self._units(inst.id)
             row[f"units_{inst.id}"] = units
@@ -364,13 +397,25 @@ class Ledger:
                 close = self.market.close(
                     inst.id, d, k, max_stale_days=MAX_STALE_DAYS, currency=inst.currency
                 )
-                pos += units * close / (fx if inst.currency == "USD" else 1)
+                value = units * close / (fx if inst.currency == "USD" else 1)
+                pos += value
+                cost = sum(x.cost_eur for x in self.lots if x.instrument == inst.id)
+                latent[inst.id] = value - cost
         rec = sum(
             (r.gross - r.withholding) / (fx if r.currency == "USD" else 1) for r in self.receivables
         )
         row["positions_eur"] = pos
         row["receivable_eur"] = rec
-        row["nav_eur"] = self.cash["EUR"] + self.cash["USD"] / fx + pos + rec
+        owed = extra = 0.0
+        if self.tax is not None:
+            self.tax.advance(d)
+            owed, extra = self.tax.liability(), self.tax.latent(latent)
+        nav = self.cash["EUR"] + self.cash["USD"] / fx + pos + rec - owed
+        row["tax_owed_eur"] = owed
+        row["tax_paid_eur"] = self._tax_paid  # cumulative
+        row["latent_tax_eur"] = extra
+        row["nav_eur"] = nav
+        row["nav_before_tax_eur"] = nav + owed + self._tax_paid
         self._daily.append(row)
         self._history[d] = {lot.lot_id: lot.units for lot in self.lots}
         for lot in self.lots:
@@ -393,6 +438,7 @@ class Ledger:
             day = by_day.get(d, [])
             for c in [o for o in day if isinstance(o, Contribution)]:
                 self._contribution(c)
+            self._pay_tax(d)
             for o in day:
                 if isinstance(o, FxOrder):
                     self._fx_order(o, k)
@@ -408,4 +454,5 @@ class Ledger:
             journal=pd.DataFrame(self._journal),
             realised=pd.DataFrame(self._realised),
             withholding=pd.DataFrame(self._wht),
+            tax=self._tax_table(),
         )

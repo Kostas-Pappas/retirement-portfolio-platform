@@ -18,6 +18,7 @@ import pandas as pd
 from rpp.config.models import Workspace
 from rpp.data.pit.access import as_of as pit_as_of
 from rpp.data.pit.access import load_table
+from rpp.tax.model import TaxConfig
 from rpp.universe.etf.build import (
     MAX_GAP_DAYS,
     SPIKE_FLOOR,
@@ -135,8 +136,10 @@ class UniverseReport:
         return pd.DataFrame({k: h.series["level"] for k, h in self.histories.items()})
 
 
-def build_report(blocks: list[Block], data: UniverseData, as_of: pd.Timestamp) -> UniverseReport:
-    scores = score_candidates(blocks, data, as_of)
+def build_report(
+    blocks: list[Block], data: UniverseData, as_of: pd.Timestamp, tax: TaxConfig | None = None
+) -> UniverseReport:
+    scores = score_candidates(blocks, data, as_of, tax=tax)
     funds = [c.listing for b in blocks for c in b.ucits if c.listing]
     overlap, odate = holdings_overlap(data, funds, as_of)
     hist: dict[str, BlockHistory] = {}
