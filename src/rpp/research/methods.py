@@ -1,4 +1,4 @@
-"""Step 5.7b: weights chosen by risk against fixed weights, the 2 x 2 test (``rpp study``).
+"""Steps 5.7b and 5.7c: weights chosen by risk against fixed weights (``rpp study``).
 
 At the start and at every quarter the methods get new weights from the weeks before that quarter,
 and the ledger trades to them at the quarter's first common trading day. Shares and bonds keep their
@@ -28,6 +28,7 @@ from rpp.construction.methods.optimise import (
     equal_weights,
     optimise,
 )
+from rpp.construction.methods.spread import MOVED, spread
 from rpp.construction.risk_models.estimates import Settings, estimate, scenarios, window
 from rpp.portfolio.definitions import Check, Portfolio, RebalanceRule
 from rpp.research.bootstrap import block_indices
@@ -62,6 +63,8 @@ class Variant:
     settings: Settings
     add_bonds: tuple[str, ...] = ()
     windows: tuple[str, ...] = ()  # empty: all
+    methods: tuple[str, ...] = ()  # empty: all
+    risk: str = ""  # another risk estimate for every method
 
 
 @dataclass(frozen=True)
@@ -89,14 +92,18 @@ class MethodStudy:
     baseline: str
     variants: Sequence[Variant]
     instability: Instability
+    two_by_two: bool = True  # static or conditional estimate x variance or shortfall
 
     def __post_init__(self) -> None:
         ids = [m.id for m in self.methods]
         if len(set(ids)) != len(ids) or self.baseline not in ids:
             raise ValueError("method ids must differ and include the baseline")
+        for v in self.variants:
+            if v.methods and not set(v.methods) <= {*ids} - {self.baseline}:
+                raise ValueError(f"{v.id}: unknown methods {v.methods}")
         cells = {(m.risk, m.rule) for m in self.methods}
         need = {(r, g) for r in ("static", "conditional") for g in ("variance", "es")}
-        if not need <= cells:
+        if self.two_by_two and not need <= cells:
             raise ValueError(f"the 2 x 2 test misses {sorted(need - cells)}")
 
     @property
@@ -114,9 +121,11 @@ def load_methods(path: Path) -> MethodStudy:
     base = Settings(**raw["estimate"])
     variants = []
     for v in raw["sensitivities"]:
-        change = {k: x for k, x in v.items() if k not in ("id", "add_bonds", "windows")}
-        add, only = tuple(v.get("add_bonds", ())), tuple(v.get("windows", ()))
-        variants.append(Variant(str(v["id"]), replace(base, **change), add, only))
+        own = {k: tuple(v[k]) for k in ("add_bonds", "windows", "methods") if k in v}
+        change = {k: x for k, x in v.items() if k not in ("id", "risk", *own)}
+        variants.append(
+            Variant(str(v["id"]), replace(base, **change), risk=str(v.get("risk", "")), **own)
+        )
     i = raw["instability"]
     return MethodStudy(
         id=str(raw["id"]), control=raw["control"],
@@ -129,6 +138,7 @@ def load_methods(path: Path) -> MethodStudy:
         variants=variants,
         instability=Instability(tuple(i["dates"]), int(i["draws"]), float(i["block_weeks"]),
                                 int(i["seed"])),
+        two_by_two=bool(raw.get("two_by_two", True)),
     )  # fmt: skip
 
 
@@ -154,8 +164,11 @@ def solve(study: MethodStudy, m: Method, s: Settings, books: Mapping[str, Book],
     if m.rule == "equal":
         return optimise("equal", books, study.limits)
     cov = estimate(x, m.risk, s)
-    scen = scenarios(x, cov) if m.rule == "es" else None
-    return optimise(m.rule, books, study.limits, cov=cov, scen=scen, level=s.es_level)
+    if m.rule in ("risk_parity", "max_diversification", "hrp"):
+        return spread(m.rule, books, study.limits, cov, s.linkage)
+    scen = scenarios(x, cov) if m.rule in ("es", "semivariance") else None
+    return optimise(m.rule, books, study.limits, cov=cov, scen=scen, level=s.es_level,
+                    hurdle=(1 + s.semivar_hurdle) ** (1 / 52) - 1)  # fmt: skip
 
 
 def quarter_starts(start: date, end: date) -> list[date]:
@@ -202,9 +215,12 @@ def run_methods(
         for w in study.windows:
             if v.windows and w.id not in v.windows:
                 continue
-            for m in study.methods:
-                if v is not base and m.rule == "equal" and not v.add_bonds:
+            for own in study.methods:
+                if v is not base and own.rule == "equal" and not v.add_bonds:
                     continue
+                if v.methods and own.id not in v.methods:
+                    continue
+                m = replace(own, risk=v.risk) if v.risk and own.risk else own
                 schedule = {d: weights(v, m, books, d) for d in days[w.id]}
                 p = Portfolio(m.id, v.id, {"etf": equal_weights(books)}, True, study.rule,
                               study.min_trade_eur)  # fmt: skip
@@ -222,11 +238,11 @@ def run_methods(
         for versus in (study.baseline, "P0"):
             if m_id in (versus, "P0") or (v_id != "base" and versus == "P0"):
                 continue
-            ref = done[w_id, versus, v_id]
+            ref = done.get((w_id, versus, v_id)) or done[w_id, versus, "base"]
             against.append({"window": w_id, "method": m_id, "variant": v_id, "versus": versus,
                             **judge(study, cap, o, ref)})  # fmt: skip
     cell = {(m.risk, m.rule): m.id for m in study.methods}
-    for w in study.windows:
+    for w in study.windows if study.two_by_two else ():
         for name, better, worse in (
             ("risk estimate: conditional minus static",
              [("conditional", "variance"), ("conditional", "es")],
@@ -311,11 +327,14 @@ def _markdown(
     study: MethodStudy, t: Mapping[str, pd.DataFrame], starts: Mapping[str, date], source: str
 ) -> str:
     log = t["weights"]
+    moved = log["relaxed"].str.contains(MOVED)
+    relaxed = (log["relaxed"] != "") & (log["relaxed"] != MOVED)
     out = [
         f"# Weights chosen by risk ({study.id})", "",
         f"- Source: {source}. {len(t['trials'])} different backtests, all in `tables/trials.csv`; "
         f"{len(log)} sets of weights in `tables/weights.csv`, "
-        f"{int((log['relaxed'] != '').sum())} of them with relaxed limits.",
+        f"{int(relaxed.sum())} of them with relaxed limits"
+        + (f", {int(moved.sum())} moved to the limits." if moved.any() else "."),
         "- Research output on past data, not a forecast. After fund fees, trading costs and the "
         "base tax case; real = euro-area HICP.",
         "- Shares and bonds keep their share of the portfolio: "
@@ -339,8 +358,10 @@ def _markdown(
 
         r, c = part("methods"), part("comparisons")
         out += ["", f"## {w.label}, from {starts[w.id]}", "",
-                table(r[r["variant"] == "base"], cols), "", "### The two choices", "",
-                table(part("effects"), {"effect": "", **diff}), "", "### Method by method", "",
+                table(r[r["variant"] == "base"], cols), ""]  # fmt: skip
+        if study.two_by_two:
+            out += ["### The two choices", "", table(part("effects"), {"effect": "", **diff}), ""]
+        out += ["### Method by method", "",
                 table(c[c["variant"] == "base"], {"method": "", "versus": "", **diff}), "",
                 "### One thing changed", "",
                 table(r[r["variant"] != "base"], {"variant": "", **cols})]  # fmt: skip

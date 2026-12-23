@@ -16,7 +16,15 @@ from rpp.backtest.policy import period
 from rpp.backtest.report import Window
 from rpp.portfolio.definitions import Check, RebalanceRule
 from rpp.research.bootstrap import Interval, Paired, Verdict, block_indices, compare
-from rpp.research.study import Study, decide, less_risk, load_study, run_study, write_study
+from rpp.research.study import (
+    CANDIDATE,
+    Study,
+    decide,
+    less_risk,
+    load_study,
+    run_study,
+    write_study,
+)
 from rpp.storage.runs import RunStore
 from rpp.universe.etf.registry import load_blocks
 
@@ -115,7 +123,7 @@ def test_decision_needs_both_periods() -> None:
                              "d_median_eur": gains, "d_volatility_high": [-0.01, -0.01],
                              "d_max_drawdown": [0.02, 0.01]})  # fmt: skip
 
-    assert decide(rows("pass", (3e4, 1e3)), "a", "b") == "replaces the control"
+    assert decide(rows("pass", (3e4, 1e3)), "a", "b") == CANDIDATE
     assert decide(rows("pass", (3e4, -1e3)), "a", "b") == "period-dependent: control stays"
     assert decide(rows("inconclusive", (3e4, 1e3)), "a", "b") == "control stays"
     assert less_risk(rows("fail", (0, 0)))

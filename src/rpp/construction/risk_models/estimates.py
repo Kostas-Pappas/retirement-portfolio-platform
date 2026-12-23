@@ -31,6 +31,14 @@ class Settings:
     factors: int = 3
     static_share: float = 0.5
     es_level: float = 0.95
+    linkage: str = "single"  # HRP
+    semivar_hurdle: float = 0.0  # per year
+
+
+def volatility(x: Floats, half_life: float) -> float:
+    """Of one weekly return series, per year; recent weeks weigh more."""
+    d = _demeaned(x)[:, None]
+    return float(np.sqrt(_weighted_cov(d, half_life)[0, 0] * 52))
 
 
 def _demeaned(x: Floats) -> Floats:

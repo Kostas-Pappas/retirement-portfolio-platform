@@ -280,6 +280,9 @@ def judge(study: Judging, capital: float, a: Outcome, b: Outcome) -> dict[str, A
     }
 
 
+CANDIDATE = "candidate for step 5.10 in place of the control"
+
+
 def decide(rows: pd.DataFrame, first: str, second: str) -> str:
     """Fixed before the results: replace the control only on a pass in the first period that the
     second one does not contradict."""
@@ -287,7 +290,7 @@ def decide(rows: pd.DataFrame, first: str, second: str) -> str:
     if (a["d_median_eur"] > 0) != (b["d_median_eur"] > 0):
         return "period-dependent: control stays"
     if a["verdict"] == Verdict.PASS.value:
-        return "replaces the control"
+        return CANDIDATE
     return "control stays"
 
 
@@ -380,7 +383,7 @@ def run_study(
         judged = out[kind].dropna(subset=["verdict"])
         for name, rows in judged.groupby(key, sort=False):
             d = decide(rows, first, second)
-            if kind == "rebalancing" and d == "replaces the control":
+            if kind == "rebalancing" and d == CANDIDATE:
                 a = rows[rows["window"] == first].iloc[0]
                 if a["d_median_eur"] <= a["month_luck_eur"]:
                     d = "control stays: within the choice of month"

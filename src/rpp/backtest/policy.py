@@ -134,12 +134,16 @@ class TargetWeights:
             return self._invest(view, total)
         return []
 
+    def _latest(self, day: date) -> dict[str, float]:
+        if not self._schedule:
+            return self.targets
+        known = [d for d in self._schedule if d <= day]
+        if not known:
+            raise ValueError(f"{day}: no target weights known yet")
+        return dict(self._schedule[max(known)])
+
     def _retarget(self, day: date) -> None:
-        if self._schedule:
-            known = [d for d in self._schedule if d <= day]
-            if not known:
-                raise ValueError(f"{day}: no target weights known yet")
-            self.targets = dict(self._schedule[max(known)])
+        self.targets = self._latest(day)
         self.applied[day] = dict(self.targets)
 
     def _due(self, v: View, total: float) -> bool:
@@ -153,10 +157,11 @@ class TargetWeights:
         limit, rel = self.rule.threshold_abs, self.rule.threshold_rel
         if limit is None and rel is None:
             return True
-        off = {s: abs(v.values.get(s, 0.0) / total - w) for s, w in self.targets.items()}
+        targets = self._latest(v.day)  # the ones a trade today would go to
+        off = {s: abs(v.values.get(s, 0.0) / total - w) for s, w in targets.items()}
         return any(
             (limit is not None and off[s] > limit) or (rel is not None and off[s] > rel * w)
-            for s, w in self.targets.items()
+            for s, w in targets.items()
         )
 
     def _rebalance(self, v: View, total: float) -> list[Trade]:

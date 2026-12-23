@@ -25,10 +25,11 @@
 # Without a solution: the relaxation order of 5.7b.
 #
 # How it is judged: as in step 5.7b, without the 2 x 2 part.
-# * A method replaces static minimum variance only if it passes the M2-07 reading against it from
+# * A method takes the place of static minimum variance only if it passes the M2-07 reading against it from
 #   2015, after costs, and 2005 does not contradict it (reading of decision D5-19 a: central estimate
 #   at least EUR 20,000, 90% interval above zero, year-20 5th percentile's interval not below zero).
-# * It replaces P0's fixed weights only if it also passes against P0 in the same way.
+# * It goes to step 5.10 as a candidate against P0's fixed weights only if it also passes against P0 in
+#   the same way.
 # * If the sign differs between the periods: period-dependent, and the simpler one stays.
 # * Sensitivities are shown, never ranked or chosen. DSR and PBO are diagnostics.
 # * HRP stability (E1): look-back, linkage and correlation estimate are each changed once.
