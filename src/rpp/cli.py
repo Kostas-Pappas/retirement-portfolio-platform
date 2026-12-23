@@ -44,6 +44,9 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help="block file (default: config/universe/etf-blocks.yaml of this repository)",
     )
+    p.add_argument(
+        "--tax", type=Path, help="tax file (default: config/tax/greece.yaml of this repository)"
+    )
     p.add_argument("--as-of", help="last price date to use (default: latest EURUSD close)")
     args = parser.parse_args(argv)
 
@@ -93,12 +96,17 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "universe-report":
         import pandas as pd
 
+        from rpp.tax.model import load_tax_config
         from rpp.universe.etf.registry import load_blocks
         from rpp.universe.etf.report import build_report, load_universe_data, write_report
 
         blocks_path = args.blocks or REPO_ROOT / "config" / "universe" / "etf-blocks.yaml"
         if not blocks_path.is_file():
             print(f"block file not found: {blocks_path} (pass --blocks)", file=sys.stderr)
+            return 2
+        tax_path = args.tax or REPO_ROOT / "config" / "tax" / "greece.yaml"
+        if not tax_path.is_file():
+            print(f"tax file not found: {tax_path} (pass --tax)", file=sys.stderr)
             return 2
         root = args.root.resolve()
         data = load_universe_data(Workspace(root=root))
@@ -110,7 +118,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print("no EURUSD prices in the workspace: pass --as-of", file=sys.stderr)
             return 2
-        rep = build_report(load_blocks(blocks_path), data, day)
+        rep = build_report(load_blocks(blocks_path), data, day, load_tax_config(tax_path))
         path = write_report(rep, args.out.resolve(), day, f"workspace {root}")
         print(path.read_text(encoding="utf-8"))
         return 0 if rep.passed else 1

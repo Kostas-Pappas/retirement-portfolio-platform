@@ -62,9 +62,19 @@ def _d(s: str) -> date:
 # ---- costs ---------------------------------------------------------------------------------
 def test_ibkr_costs_minimum_maximum_and_fx() -> None:
     eu, us, fx = COSTS.stock_eu, COSTS.stock_us, COSTS.fx
-    assert eu.cost(10, 100) == pytest.approx(1.25)  # 0.50 -> minimum
-    assert eu.cost(100, 100) == pytest.approx(5.0)  # 0.05%
-    assert eu.cost(1000, 100) == pytest.approx(29.0)  # 50 -> maximum
+    # commission + exchange (0.004%, min 0.50) + clearing (0.02 + 0.0008%) + regulatory 0.01
+    assert eu.cost(10, 100) == pytest.approx(1.25 + 0.50 + 0.028 + 0.01)  # both minimums
+    assert eu.cost(100, 100) == pytest.approx(5.0 + 0.50 + 0.10 + 0.01)
+    assert eu.cost(1000, 100) == pytest.approx(29.0 + 4.0 + 0.82 + 0.01)  # commission maximum
+    assert eu.cost(100_000, 100) == pytest.approx(29.0 + 400.0 + 4.02 + 0.01)  # clearing maximum
+    # The ledger books what IBKR bills: whole cents.
+    assert COSTS.order_cost("EU", 10, 100) == 1.79
+    assert COSTS.order_cost("US", 100, 200) == 0.67
+    assert COSTS.transaction_tax("GB", 10_000) == 50.0
+    assert COSTS.transaction_tax("GB", 10_000, sell=True) == 0.0
+    assert COSTS.transaction_tax("GR", 1_234.56, sell=True) == 1.23
+    assert COSTS.transaction_tax("US", 10_000) == 0.0
+    assert COSTS._round(1.005) == 1.01  # half a cent rounds up
     # 100 shares: commission 0.35 + clearing 0.02 + CAT 0.0003 + exchange 0.30
     assert us.cost(100, 200) == pytest.approx(0.6703)
     fees_1 = 0.0002 + 0.000003 + 0.003

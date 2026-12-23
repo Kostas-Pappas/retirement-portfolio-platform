@@ -448,3 +448,40 @@ def test_repeated_index_levels_are_found_in_the_source_currency() -> None:
     h = block_history(block, data, days[-1])
     assert h.series["ret"].iloc[1:60].abs().min() > 0
     assert h.repeated[0] == days[1] and h.repeated[-1] == pd.Timestamp("2000-06-30")
+
+
+def test_withholding_drag_by_domicile_replication_and_region() -> None:
+    from pathlib import Path
+
+    from rpp.tax.model import load_tax_config
+    from rpp.universe.etf.withholding import dividend_yields, withholding_drag
+
+    tax = load_tax_config(Path(__file__).parents[1] / "config/tax/greece.yaml")
+    t = np.arange(len(DAYS)) / 252.0
+    prices = pd.concat(
+        [_px("IVV US Equity", "px_last", 100.0, "USD"),
+         _px("IVV US Equity", "tot_return_index_gross_dvds", 100 * np.exp(0.02 * t), "USD")]
+    )  # fmt: skip
+    ref = [(f, "cntry_of_domicile", c) for f, c in (("I", "IE"), ("L", "LU"), ("S", "IE"))]
+    ref += [("I", "replication_strategy", "Full"), ("S", "replication_strategy", "Derivative")]
+    hold = pd.DataFrame(
+        [(f, "2025-06-30", s, w) for f in ("I", "L") for s, w in
+         (("AAPL US Equity", 0.5), ("HSBA LN Equity", 0.3), ("912828 Govt", 0.2))]
+        + [("I", "2026-06-30", "SAP GR Equity", 1.0)],  # after the report date: not used
+        columns=["fund", "as_of_date", "security", "weight"],
+    )  # fmt: skip
+    data = UniverseData(
+        prices, pd.DataFrame(ref, columns=["id", "field", "value"]), pd.DataFrame(), hold
+    )
+    y = dividend_yields(data, AS_OF)
+    assert y["US"] == pytest.approx(np.exp(0.02 * 261 / 252) - 1, abs=2e-4)
+    block = Block(id="EQ", group="equity", label="", index=None, us_etf=None, ucits=())
+    args = (data, AS_OF, tax, y)
+    # US share of the equities is 5/8 and the UK withholds nothing:
+    # 0.625 x 2.1% x 15% = 0.20%; Luxembourg pays 30%: 0.39% -> 0.40%.
+    assert withholding_drag(block, "I", *args)[0] == pytest.approx(0.0020)
+    assert withholding_drag(block, "L", *args)[0] == pytest.approx(0.0040)
+    assert withholding_drag(block, "S", *args)[0] == 0.0  # synthetic
+    assert np.isnan(withholding_drag(block, "Z", *args)[0])  # domicile unknown
+    bond = replace(block, group="fixed_income")
+    assert withholding_drag(bond, "L", *args)[0] == 0.0

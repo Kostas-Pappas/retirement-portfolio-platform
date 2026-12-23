@@ -18,7 +18,8 @@ Conventions (each is an assumption written down, not a guess hidden in code):
 * ``ucits`` = Bloomberg ``fund_euro_direct_ucits`` is "Yes". ``kid`` is ASSUMED true for every
   candidate: all are EU-listed products sold to retail investors, which need a PRIIPs KID (no
   Bloomberg field for it was checked); PK to confirm per fund.
-* ``withholding_drag`` is not modelled yet (left missing, so it ranks no fund above another).
+* ``withholding_drag`` is estimated from holdings and the tax config
+  (:mod:`rpp.universe.etf.withholding`); without a tax config it is missing for every fund.
 
 Block history (:func:`block_history`), the longest EUR total-return series for a block:
 
@@ -49,10 +50,12 @@ import pandas as pd
 
 from rpp.data.pit.cash import compound_act360
 from rpp.data.pit.cash import splice as cash_splice
+from rpp.tax.model import TaxConfig
 from rpp.universe.etf.overlap import overlap_matrix
 from rpp.universe.etf.registry import Block, Layer
 from rpp.universe.etf.scoring import Scorer, tracking_difference
 from rpp.universe.etf.spec import CASH_RATE, USD_RATE_ID
+from rpp.universe.etf.withholding import dividend_yields, withholding_drag
 from rpp.universe.proxies.splice import Adjustment, estimate_tracking, joins, splice
 
 FX_ID = "EURUSD Curncy"
@@ -212,9 +215,12 @@ class UniverseData:
         return None  # not convertible with the FX data downloaded
 
 
-def candidate_metrics(blocks: list[Block], data: UniverseData, as_of: pd.Timestamp) -> pd.DataFrame:
+def candidate_metrics(
+    blocks: list[Block], data: UniverseData, as_of: pd.Timestamp, tax: TaxConfig | None = None
+) -> pd.DataFrame:
     """One row per UCITS candidate with the score inputs, hard-filter inputs and notes."""
     rows = []
+    yields = dividend_yields(data, as_of) if tax is not None else {}
     for b in blocks:
         idx_eur = None
         idx_note = ""
@@ -265,6 +271,10 @@ def candidate_metrics(blocks: list[Block], data: UniverseData, as_of: pd.Timesta
                     td = tracking_difference(fund_tr[fund_tr.index <= as_of], ref_eur, TD_YEARS)
                 if np.isnan(td):
                     notes.append(f"under {TD_YEARS:g}y of common fund/index history")
+            drag = np.nan
+            if tax is not None:
+                drag, drag_note = withholding_drag(b, sid, data, as_of, tax, yields)
+                notes += [drag_note] if drag_note else []
             rows.append(
                 {
                     "block": b.id,
@@ -280,7 +290,7 @@ def candidate_metrics(blocks: list[Block], data: UniverseData, as_of: pd.Timesta
                     "history_years": round(hist, 2),
                     "tracking_difference_3y": td,
                     "spread_bps": _spread_bps(data, sid, as_of),
-                    "withholding_drag": np.nan,
+                    "withholding_drag": drag,
                     "accumulating": float(_accumulating(data, sid, as_of)),
                     "notes": "; ".join(notes),
                 }
@@ -718,9 +728,13 @@ def regular_from(
 
 
 def score_candidates(
-    blocks: list[Block], data: UniverseData, as_of: pd.Timestamp, scorer: Scorer | None = None
+    blocks: list[Block],
+    data: UniverseData,
+    as_of: pd.Timestamp,
+    scorer: Scorer | None = None,
+    tax: TaxConfig | None = None,
 ) -> pd.DataFrame:
-    return (scorer or Scorer()).score(candidate_metrics(blocks, data, as_of))
+    return (scorer or Scorer()).score(candidate_metrics(blocks, data, as_of, tax))
 
 
 def holdings_overlap(

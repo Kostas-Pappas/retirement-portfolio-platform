@@ -1,15 +1,23 @@
 # IBKR cost schedule (Interactive Brokers Ireland, Tiered, lowest volume tier).
 # Verified 2026-12-16 on the public pricing pages listed under `source`. Fees change: re-check
 # before any client-facing use. Values marked `assumption` are not from those pages.
-name: ibkr-tiered-2026-12
-verified_on: 2026-12-16
-stock_eu:  # Germany (Xetra/IBIS), shares and ETFs
+name: ibkr-tiered-2026-12b
+verified_on: 2026-12-23
+round_to_cents: true    # IBKR bills to the cent (proposed default, awaiting PK)
+stock_eu:  # EUR listings: Germany, France, Italy, Netherlands (same commission in all four)
   source: https://www.interactivebrokers.ie/en/pricing/commissions-stocks-europe.php?re=europe
   currency: EUR
   rate: 0.0005          # 0.05% of trade value (monthly value <= EUR 50m)
   min_per_order: 1.25
   max_per_order: 29.00
-  exchange_fee_rate: 0.0  # assumption: Xetra exchange/clearing fees not modelled yet (separate IBKR page)
+  # Xetra, retail ETFs and shares, "Standard" orders; used for the other EUR venues as well
+  # (assumption). https://www.interactivebrokers.ie/en/accounts/fees/IBIS-StkFees.php
+  exchange_fee_rate: 0.00004
+  exchange_fee_min: 0.50
+  clearing_fixed: 0.02
+  clearing_rate: 0.000008
+  clearing_max: 4.02
+  regulatory_fixed: 0.01
 stock_us:  # United States, shares and ETFs
   source: https://interactivebrokers.ie/en/pricing/commissions-stocks.php?region=americas
   currency: USD
@@ -26,3 +34,13 @@ fx:  # spot currency conversion
   rate: 0.00002         # 0.20 basis point of trade value (monthly value <= USD 1bn)
   min_usd: 2.00
   charged_in: base      # "converted and charged to the base currency of the account" (EUR)
+# Taxes on trading shares, by country of the company; ETFs and ETCs are not charged.
+# https://taxfoundation.org/data/all/eu/financial-transaction-taxes-europe/ (June 2026). IBKR's own
+# page still shows older French (0.30%) and Italian (0.10%) rates: check before using them.
+transaction_taxes:
+  GB: {buy: 0.005}
+  IE: {buy: 0.01}
+  FR: {buy: 0.004}      # companies above EUR 1bn
+  IT: {buy: 0.002}
+  ES: {buy: 0.002}      # companies above EUR 1bn
+  GR: {sell: 0.001}

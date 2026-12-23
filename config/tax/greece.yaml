@@ -1,0 +1,92 @@
+# Greek tax scenarios and dividend withholding for the ledger (step 5.5; decisions B-03, B-07, B-08).
+# WORKING RESEARCH, NOT TAX ADVICE. No client-facing tax verdict before the tax adviser's review.
+#
+# Grades: VERIFIED  = read in an official source (AADE, IRS, a circular's text) or a table built on it
+#         SUPPORTED = an official rule reported by a secondary source
+#         CONFIRM   = interpretation, conflicting sources, or depends on facts: the adviser must confirm
+# Sources (read 2026-12-23 unless dated otherwise):
+#   [aade-qa]  AADE Q&A handbook, May 2026 (read 2026-12-09)
+#   [pol1032]  POL.1032/2015, https://www.forin.gr/articles/article/13794/pol-1032-2015
+#   [a1192]    AADE decision A.1192/2026 (art. 5B; replaces A.1217/2020),
+#              https://aade.gr/sites/default/files/2026-09/a1192_2026.pdf
+#   [irs-t1]   IRS tax treaty table 1, https://www.irs.gov/pub/irs-lbi/tax-treaty-table-1.pdf
+#   [swissb]   Swiss Bankers Association, US treaty rates at 30 June 2025 (Greece: dividends 30%)
+#   [kpmg-ie] [kpmg-lu]  KPMG withholding tax studies 2025 (Irish and Luxembourg funds)
+version: greece-2026-12-23
+
+# One rule per tax class: rates on realised gains and on distributions, as fractions. Withholding at
+# source is credited against the Greek tax on the same payment, up to that tax (art. 9, [aade-qa]).
+scenarios:
+  TAX-BASE:
+    label: "Base case: EU UCITS exempt, listed shares under 0.5% exempt, 5% on dividends"
+    lot_method: average        # [pol1032]: successive purchases -> average acquisition price
+    lot_method_grade: CONFIRM  # was FIFO, provisional (T-NEW, checklist item 16)
+    payment_month: 7           # ASSUMPTION: one payment at the end of July of the next year
+    losses: {recognised: eu_eea, carry_forward_years: 5}  # [pol1032]; CONFIRM for funds and ETCs
+    rules:
+      ucits_etf:
+        {gains: 0.0, distributions: 0.0, grade: CONFIRM,
+         note: "gains exempt per POL.1032/2015; distributions not covered there; a 2024 appeal refused the exemption"}
+      gold_etc:
+        {gains: 0.15, distributions: 0.15, grade: CONFIRM,
+         note: "not a UCITS: taxed at 15% as the cautious reading (checklist item 14)"}
+      non_ucits_fund:
+        {gains: 0.15, distributions: 0.05, grade: CONFIRM, note: "US ETFs; not buyable by EEA retail clients"}
+      foreign_stock:
+        {gains: 0.0, distributions: 0.05, grade: SUPPORTED,
+         note: "gains exempt below 0.5% of the company (POL.1032/2015); 5% on dividends with credit"}
+      greek_stock:
+        {gains: 0.0, distributions: 0.05, grade: SUPPORTED, note: "5% is withheld in Greece; 0.1% sales tax is a cost"}
+  TAX-UCITS-DENIED:
+    label: "UCITS exemption denied: 15% on ETF gains, 5% on distributions"
+    inherits: TAX-BASE
+    rules:
+      ucits_etf: {gains: 0.15, distributions: 0.05, grade: CONFIRM, note: "sensitivity case (appeal 1159/2024)"}
+  TAX-ART5B:
+    label: "Art. 5B: 7% on all foreign income for up to 15 years"
+    inherits: TAX-BASE
+    payment_month: 12          # [a1192]: one payment by the last working day of December
+    # [a1192] art. 5(1): 7% applies even to foreign income otherwise exempt or taxed lower; foreign
+    # tax is credited up to the 7%. CONFIRM: eligibility (B-01) and that gains count as such income.
+    rules:
+      ucits_etf: {gains: 0.07, distributions: 0.07, grade: CONFIRM, note: "7% even if otherwise exempt (A.1192/2026)"}
+      gold_etc: {gains: 0.07, distributions: 0.07, grade: CONFIRM, note: "7% on foreign income (A.1192/2026)"}
+      non_ucits_fund: {gains: 0.07, distributions: 0.07, grade: CONFIRM, note: "7% on foreign income (A.1192/2026)"}
+      foreign_stock: {gains: 0.07, distributions: 0.07, grade: CONFIRM, note: "7% even if otherwise exempt (A.1192/2026)"}
+  TAX-CUSTOM:
+    label: "Custom (default): the base case until edited"
+    inherits: TAX-BASE
+
+# Dividend tax withheld at source, by country of the paying company. Rates actually withheld;
+# reclaims are NOT assumed (cautious). `individual`: a Greek-resident individual holding the share.
+# `fund_ie` / `fund_lu`: inside an Irish / Luxembourg fund. Missing columns use `individual`.
+withholding:
+  default: 0.15  # ASSUMPTION for countries not listed
+  US: {individual: 0.30, fund_ie: 0.15, fund_lu: 0.30, grade: VERIFIED}  # [irs-t1] [swissb]: the 1950 treaty does not cut the 30%
+  GR: {individual: 0.05, grade: VERIFIED}                 # [aade-qa]
+  GB: {individual: 0.0, grade: SUPPORTED}
+  DE: {individual: 0.26375, fund_ie: 0.15, fund_lu: 0.15, grade: CONFIRM}
+  FR: {individual: 0.25, grade: CONFIRM}                  # 12.8% may apply to individuals: to check
+  CH: {individual: 0.35, grade: SUPPORTED}                # partly reclaimable with a form
+  NL: {individual: 0.15, grade: SUPPORTED}
+  IT: {individual: 0.26, grade: CONFIRM}
+  ES: {individual: 0.19, grade: CONFIRM}
+  SE: {individual: 0.30, grade: CONFIRM}                  # no treaty with Greece since 2022
+  DK: {individual: 0.27, grade: CONFIRM}
+  "NO": {individual: 0.25, grade: CONFIRM}
+  FI: {individual: 0.35, fund_ie: 0.20, fund_lu: 0.20, grade: CONFIRM}
+  BE: {individual: 0.30, grade: CONFIRM}
+  AT: {individual: 0.275, grade: CONFIRM}
+  PT: {individual: 0.25, grade: CONFIRM}
+  IE: {individual: 0.25, fund_ie: 0.0, fund_lu: 0.0, grade: CONFIRM}
+  LU: {individual: 0.15, grade: CONFIRM}
+  JP: {individual: 0.15315, grade: CONFIRM}               # treaty with Greece since December 2024
+  CA: {individual: 0.25, grade: CONFIRM}
+  AU: {individual: 0.30, grade: CONFIRM}                  # 0% on franked dividends
+  HK: {individual: 0.0, grade: SUPPORTED}
+  SG: {individual: 0.0, grade: SUPPORTED}
+  CN: {individual: 0.10, grade: CONFIRM}
+  TW: {individual: 0.21, fund_ie: 0.21, fund_lu: 0.15, grade: CONFIRM}
+  KR: {individual: 0.22, fund_ie: 0.154, fund_lu: 0.154, grade: CONFIRM}
+  IN: {individual: 0.20, grade: CONFIRM}
+  ZA: {individual: 0.20, grade: CONFIRM}
