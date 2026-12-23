@@ -42,6 +42,14 @@ class Block:
     ucits: tuple[Candidate, ...]
     optional: bool = False
     hedged_to: str | None = None
+    # Gate budget for the index layer's tracking error, instead of the one for its proxy type
+    # (a PK decision, noted in the block file). Fund prices still qualify on the usual budget.
+    index_te_budget: float | None = None
+    # The index is priced hours away from the fund (spot gold), so it gets the budget of an
+    # asynchronous proxy, in the gate and when the fund's NAV is validated against it (D5-13).
+    async_index: bool = False
+    # Index whose returns are used before ``index`` starts (IDCOT7TR: 2004-12).
+    early_index: Layer | None = None
     # A fund PK chose for the block (decision log); otherwise the top-scored candidate is used.
     implementation: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
@@ -87,10 +95,14 @@ def load_blocks(path: Path) -> list[Block]:
         if b.get("index") is None and b.get("us_etf") is None:
             raise ValueError(f"block {bid} needs an index or a US ETF for history")
         known = {"id", "group", "label", "index", "us_etf", "ucits", "optional", "hedged_to",
-                 "implementation"}  # fmt: skip
+                 "early_index", "implementation", "index_te_budget",
+                 "async_index"}  # fmt: skip
         impl = b.get("implementation")
         if impl is not None and impl not in {c.listing for c in cands}:
             raise ValueError(f"block {bid}: implementation {impl!r} is not one of its candidates")
+        budget = float(b["index_te_budget"]) if b.get("index_te_budget") is not None else None
+        if budget is not None and not 0 < budget < 0.5:
+            raise ValueError(f"block {bid}: index_te_budget {budget} is not a yearly fraction")
         blocks.append(
             Block(
                 id=bid,
@@ -101,6 +113,9 @@ def load_blocks(path: Path) -> list[Block]:
                 ucits=tuple(cands),
                 optional=bool(b.get("optional", False)),
                 hedged_to=b.get("hedged_to"),
+                early_index=_layer(b.get("early_index")),
+                index_te_budget=budget,
+                async_index=bool(b.get("async_index", False)),
                 implementation=str(impl) if impl else None,
                 extra={k: v for k, v in b.items() if k not in known},
             )

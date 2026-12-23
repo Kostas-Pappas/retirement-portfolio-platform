@@ -107,6 +107,29 @@ def test_gate_fails_when_a_proxy_does_not_track_the_fund() -> None:
     assert not gate.loc["EQ: index TE vs fund <= 2.5%/y", "result"]
     assert gate.loc["EQ: index TE vs fund <= 2.5%/y", "severity"] == "fail"
     assert gate.loc["EQ: index weekly corr >= 0.8", "severity"] == "warn"
+    # A block's own index budget (D5-12) replaces the one for its proxy type, and is shown.
+    own = gate_checks({"EQ": h}, pd.DataFrame(), {"EQ": "equity"}, {"EQ": 0.40})
+    row = own.set_index("check").loc["EQ: index TE vs fund <= 40.0%/y"]
+    assert row["result"] and "budget set for this block" in row["detail"]
+
+
+def test_gate_lists_blocks_that_are_late_or_sparse_from_2000() -> None:
+    def row(days: pd.DatetimeIndex, flat_to: str = "1999-12-01") -> pd.Series:
+        flat = days[(days <= flat_to) & ~days.is_month_end]
+        s = pd.DataFrame({"ret": 0.001, "layer": "index", "level": 1.0}, index=days)
+        h = BlockHistory("EQ", "X", s, {"index": 0.005}, pd.DataFrame(columns=["from", "to"]),
+                         repeated=flat)  # fmt: skip
+        return gate_checks({"EQ": h}, pd.DataFrame()).set_index("check").filter(
+            like="daily from 2000", axis=0).iloc[0]  # fmt: skip
+
+    full = pd.bdate_range("1999-12-01", "2010-12-31")
+    assert row(full)["result"] and row(full)["severity"] == "warn"
+    assert "starts 2005-02-18" in row(full[full >= "2005-02-18"])["detail"]
+    monthly = pd.date_range("1999-12-31", "2007-09-30", freq="ME").union(full[full >= "2007-10-01"])
+    r = row(monthly)
+    assert not r["result"] and "no new price for over 10 days until 2007-09-30" in r["detail"]
+    # A month-end level repeated on every day is monthly data too.
+    assert "until 2000-06-30" in row(full, flat_to="2000-06-29")["detail"]
 
 
 def test_suspect_days_are_large_moves_reversed_next_day() -> None:

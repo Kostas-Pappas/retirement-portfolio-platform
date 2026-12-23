@@ -27,9 +27,11 @@ Block history (:func:`block_history`), the longest EUR total-return series for a
   2010) is used only from its latest currency: earlier rows are dropped, the lower layer covers
   them. A money-market block whose index is a rate uses the EUR cash index instead (EONIA to
   2019-09-30, EUR STR after, ACT/360, decision D5-02).
-* A hedged block whose index is not hedged uses the index in its own currency: an ASSUMPTION
-  that leaves out the hedge carry (the interest-rate difference), which the tracking adjustment
-  then estimates from the first years of the UCITS fund.
+* An EUR-hedged block with a USD index gets a SYNTHETIC hedge (decision D5-10, architecture
+  §4.1): the USD index return plus the EUR minus the US overnight rate, both ACT/360. ASSUMPTIONS:
+  the hedge is rolled daily at overnight rates, so the cross-currency basis, the forward term
+  premium and the currency effect on returns between rolls are left out; what is lasting in them
+  goes into the tracking adjustment.
 * Each proxy layer gets a tracking adjustment that makes it match the UCITS fund over the first
   three years both exist (:func:`estimate_tracking`); none when they share under six months.
 * A fund layer is used only from when it trades regularly: from the end of its last gap of more
@@ -48,9 +50,9 @@ import pandas as pd
 from rpp.data.pit.cash import compound_act360
 from rpp.data.pit.cash import splice as cash_splice
 from rpp.universe.etf.overlap import overlap_matrix
-from rpp.universe.etf.registry import Block
+from rpp.universe.etf.registry import Block, Layer
 from rpp.universe.etf.scoring import Scorer, tracking_difference
-from rpp.universe.etf.spec import CASH_RATE
+from rpp.universe.etf.spec import CASH_RATE, USD_RATE_ID
 from rpp.universe.proxies.splice import Adjustment, estimate_tracking, joins, splice
 
 FX_ID = "EURUSD Curncy"
@@ -74,9 +76,9 @@ INDEX_TE_BUDGET = {"equity": 0.025, "fixed_income": 0.01, "real_assets": 0.025}
 ASYNC_TE_BUDGET = 0.10  # us_etf and ucits_close
 
 
-def te_budget(group: str, layer: str) -> float:
+def te_budget(group: str, layer: str, async_index: bool = False) -> float:
     """Weekly tracking-error budget for a proxy ``layer`` of a block in ``group``."""
-    if layer == "index":
+    if layer == "index" and not async_index:
         return INDEX_TE_BUDGET.get(group, INDEX_TE_BUDGET["equity"])
     return ASYNC_TE_BUDGET
 
@@ -190,6 +192,16 @@ class UniverseData:
         fix = cash_splice(self.prices, cash_rate or CASH_RATE).dropna(subset=["rate"])
         return compound_act360(fix) if len(fix) else pd.Series(dtype=float)
 
+    def usd_hedge_carry(self, cash_rate: dict[str, Any] | None = None) -> pd.Series:
+        """Growth index of a daily-rolled USD->EUR hedge: EUR cash over USD cash (synthetic, D5-10).
+        Empty without the US rate."""
+        usd = {"day_count": "ACT/360", "base": [{"id": USD_RATE_ID}]}
+        us, eur = self.cash_index(usd), self.cash_index(cash_rate)
+        if us.empty or eur.empty:
+            return pd.Series(dtype=float)
+        days = us.index.union(eur.index)
+        return (eur.reindex(days).ffill() / us.reindex(days).ffill()).dropna()
+
     def in_eur(self, s: pd.Series, ccy: str | None) -> pd.Series | None:
         if s.empty or ccy == "EUR":
             return s
@@ -297,6 +309,8 @@ class BlockHistory:
     flags: pd.Series = field(default_factory=lambda: pd.Series(dtype=float))
     # layer -> weekly beta and cumulative active return in each stress window both cover
     exposure: dict[str, dict[str, float]] = field(default_factory=dict)
+    # days on which the index in use repeats its last level (month-end levels copied to each day)
+    repeated: pd.DatetimeIndex = field(default_factory=lambda: pd.DatetimeIndex([]))
 
 
 def block_history(
@@ -370,7 +384,8 @@ def block_history(
             levels["ucits"] = nav
             notes.append("ucits: no proxy to validate the NAV against: used as it is")
         else:
-            q, fl = qualify_from(nav, ref, te_budget(block.group, ref_layer), cleared)
+            q, fl = qualify_from(nav, ref, te_budget(block.group, ref_layer, block.async_index),
+                                 cleared)  # fmt: skip
             if q is None:
                 notes.append(f"ucits: NAV never qualifies against {ref_layer}: not used")
             else:
@@ -445,8 +460,28 @@ def block_history(
     out = splice(levels, adj)
     fl_all = pd.concat(flags).sort_index() if flags else pd.Series(dtype=float)
     return BlockHistory(
-        block.id, listing, out, applied, joins(out), notes, fit, windows, basis, fl_all, exposure
-    )
+        block.id, listing, out, applied, joins(out), notes, fit, windows, basis, fl_all, exposure,
+        _repeated_index_days(block, cand, data),
+    )  # fmt: skip
+
+
+def _repeated_index_days(block: Block, cand: Any, data: UniverseData) -> pd.DatetimeIndex:
+    """Days on which the index in use shows the same level as the day before, in its own currency
+    (converted to EUR a repeated USD level still moves). The fund's benchmark counts from its
+    first day, the block index before it, then ``early_index``."""
+    ids = [cand.benchmark if cand is not None else None,
+           block.index.id if block.index else None,
+           block.early_index.id if block.early_index else None]  # fmt: skip
+    out = pd.DatetimeIndex([])
+    end: pd.Timestamp | None = None
+    for sid in ids:
+        s = data.series(sid, "px_last").dropna() if sid else pd.Series(dtype=float)
+        if s.empty or sid in RATE_INDICES:
+            continue
+        flat = s.index[s.diff() == 0]
+        out = out.union(flat if end is None else flat[flat < end])
+        end = s.index[0] if end is None else min(end, s.index[0])
+    return out
 
 
 def _index_layer(
@@ -461,29 +496,36 @@ def _index_layer(
         if len(own):
             conv = data.in_eur(own, data.currency(cand.benchmark, "px_last") or "EUR")
             if conv is not None and len(conv):
-                return _with_block_index_before(conv, block, data, cash_rate, notes), cand.benchmark
+                policy, _ = _block_index(block, data, cash_rate, [])
+                name = f"block index {block.index.id if block.index else ''}"
+                conv = _with_earlier(conv, policy, name, "fund benchmark", notes)
+                return conv, cand.benchmark
         notes.append(f"fund benchmark {cand.benchmark} has no data: block index used")
     return _block_index(block, data, cash_rate, notes)
 
 
-def _with_block_index_before(
-    own: pd.Series,
-    block: Block,
-    data: UniverseData,
-    cash_rate: dict[str, Any] | None,
-    notes: list[str],
+def _with_earlier(
+    own: pd.Series, earlier: pd.Series, name: str, what: str, notes: list[str]
 ) -> pd.Series:
-    """The fund's own benchmark, with the block index's returns before the benchmark's first
-    day (decision D5-09: TENGDNU starts 2006-07-31, the REIT block index in 2005)."""
-    policy, _ = _block_index(block, data, cash_rate, [])
-    own = own.dropna()
-    early = policy[policy.index <= own.index[0]].dropna()
-    if len(early) < 2 or early.index[-1] != own.index[0]:
+    """``own`` with the returns of the index ``earlier`` before it starts (D5-09: TENGDNU starts
+    2006-07-31, the REIT block index in 2005; D5-10: IDCOT7TR 2004-12, LT09TRUU 1994).
+
+    The two are joined on their first shared day, at most ``MAX_GAP_DAYS`` after the first day of
+    ``own`` (``earlier`` may have a holiday then), so no day's return is lost or doubled.
+    """
+    own, earlier = own.dropna(), earlier.dropna()
+    if own.empty or earlier.empty or earlier.index[0] >= own.index[0]:
+        return own  # nothing earlier to add
+    start = own.index[0].date()
+    shared = own.index.intersection(earlier.index)
+    if shared.empty or (shared[0] - own.index[0]).days > MAX_GAP_DAYS:
+        notes.append(f"index layer: {name} has no price within {MAX_GAP_DAYS} days of {start}, "
+                     f"when the {what} starts: its earlier history is not used")  # fmt: skip
         return own
-    notes.append(f"index layer: block index {block.index.id if block.index else ''} before "
-                 f"{own.index[0].date()}, when the fund benchmark starts")  # fmt: skip
-    scaled = early / early.iloc[-1] * own.iloc[0]
-    return pd.concat([scaled.iloc[:-1], own])
+    join = shared[0]
+    notes.append(f"index layer: {name} before {join.date()}, when the {what} starts")
+    before = earlier[earlier.index < join] / earlier[join] * own[join]
+    return pd.concat([before, own[own.index >= join]])
 
 
 def _block_index(
@@ -492,21 +534,42 @@ def _block_index(
     cash_rate: dict[str, Any] | None,
     notes: list[str],
 ) -> tuple[pd.Series, str | None]:
+    """The block index in EUR (hedged for a hedged block), with ``early_index`` before it."""
     if not block.index:
         return pd.Series(dtype=float), None
     if block.index.id in RATE_INDICES:
         notes.append("index layer = EUR cash index (EONIA to 2019-09-30, then EUR STR)")
         return data.cash_index(cash_rate), block.index.id
-    ix = data.series(block.index.id, "px_last")
-    ccy = block.index.currency or data.currency(block.index.id, "px_last")
+    carry = pd.Series(dtype=float)
     if block.hedged_to:
-        notes.append(f"hedged block: index used in {ccy}, hedge carry not modelled")
-        return ix, block.index.id
-    conv = data.in_eur(ix, ccy)
-    if conv is None:
-        notes.append(f"index currency {ccy} not convertible: index layer left out")
+        carry = data.usd_hedge_carry(cash_rate)
+        notes.append(
+            f"SYNTHETIC hedge: {block.index.id} in USD plus EUR minus US overnight rate"
+            if len(carry)
+            else f"hedged block: index used in USD, hedge carry not modelled (no {USD_RATE_ID})"
+        )
+
+    def level(layer: Layer) -> pd.Series | None:
+        s = data.series(layer.id, "px_last")
+        ccy = layer.currency or data.currency(layer.id, "px_last")
+        if not block.hedged_to:
+            out = data.in_eur(s, ccy)
+            if out is None:
+                notes.append(f"index currency {ccy} not convertible: {layer.id} left out")
+            return out
+        if carry.empty or s.empty:
+            return s
+        k = carry.reindex(carry.index.union(s.index)).ffill().reindex(s.index)
+        return (s * k).dropna()
+
+    main = level(block.index)
+    if main is None:
         return pd.Series(dtype=float), None
-    return conv, block.index.id
+    if block.early_index:
+        early = level(block.early_index)
+        if early is not None:
+            main = _with_earlier(main, early, block.early_index.id, "block index", notes)
+    return main, block.index.id
 
 
 def _weekly(a: pd.Series, b: pd.Series) -> pd.DataFrame:

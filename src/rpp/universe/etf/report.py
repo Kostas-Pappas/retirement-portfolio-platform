@@ -19,6 +19,7 @@ from rpp.config.models import Workspace
 from rpp.data.pit.access import as_of as pit_as_of
 from rpp.data.pit.access import load_table
 from rpp.universe.etf.build import (
+    MAX_GAP_DAYS,
     SPIKE_FLOOR,
     SPIKE_MULTIPLE,
     SPIKE_WINDOW,
@@ -37,6 +38,9 @@ P0_FUND = "EUNL GY Equity"  # iShares Core MSCI World, IE00B4L5Y983
 P0_TWIN = "XDWD GY Equity"  # Xtrackers MSCI World
 P0_MIN_OVERLAP = 0.95
 HISTORY_START_BY = pd.Timestamp("2005-03-01")  # every block covers the 2005+ window
+# 2000-2004 initialises the 2005+ test (M2-05) and 2000-02 is replayed (E-06). WARN: some indices
+# start later; the block then joins those runs late or not at all.
+INIT_START_BY = pd.Timestamp("2000-01-31")
 # Decision D5-05: three kinds of check, kept apart. FAIL rows decide the gate; WARN rows are
 # listed for investigation and never delete or change data.
 #  - data integrity (WARN): suspect reversals, daily and weekly, in the fund's own layers;
@@ -147,7 +151,9 @@ def build_report(blocks: list[Block], data: UniverseData, as_of: pd.Timestamp) -
         except ValueError as e:
             errors[b.id] = str(e)
     summary = pd.DataFrame([history_summary(h) for h in hist.values()])
-    gate = gate_checks(hist, overlap, {b.id: b.group for b in blocks})
+    gate = gate_checks(hist, overlap, {b.id: b.group for b in blocks},
+                       {b.id: b.index_te_budget for b in blocks if b.index_te_budget},
+                       {b.id for b in blocks if b.async_index})  # fmt: skip
     return UniverseReport(scores, overlap, odate, hist, summary, errors, gate)
 
 
@@ -165,6 +171,13 @@ def join_jumps(h: BlockHistory) -> list[str]:
     return out
 
 
+def price_days(h: BlockHistory) -> pd.DatetimeIndex:
+    """Days with a new price. Bloomberg repeats a month-end level on every day of the month for
+    some early index history (MSDEE15N in 2000), which is not a daily price."""
+    s = h.series
+    return pd.DatetimeIndex(s.index[~((s["layer"] == "index") & s.index.isin(h.repeated))])
+
+
 def _is_rate(h: BlockHistory) -> bool:
     return any("cash index" in n for n in h.notes)
 
@@ -173,6 +186,8 @@ def gate_checks(
     hist: dict[str, BlockHistory],
     overlap: pd.DataFrame,
     groups: dict[str, str] | None = None,
+    index_budgets: dict[str, float] | None = None,
+    async_index: set[str] | None = None,
 ) -> pd.DataFrame:
     """Real-data checks of the 5.4a gate (the synthetic ones are unit tests)."""
     rows: list[tuple[str, str, str, bool, str]] = []
@@ -184,9 +199,10 @@ def gate_checks(
         s = h.series
         used = set(s["layer"])
         group = (groups or {}).get(k)
+        asynchronous = k in (async_index or set())
 
-        def budget_for(layer: str, group: str | None = group) -> float:
-            return te_budget(group, layer) if group else np.inf
+        def budget_for(layer: str, group: str | None = group, later: bool = asynchronous) -> float:
+            return te_budget(group, layer, later) if group else np.inf
 
         one = bool(s["layer"].notna().all() and not s.index.duplicated().any())
         jumps = join_jumps(h)
@@ -195,6 +211,13 @@ def gate_checks(
             "; ".join(jumps) or f"{len(h.joins)} joins")  # fmt: skip
         add(f"{k}: starts by {HISTORY_START_BY.date()}", "structure", "fail",
             s.index[0] <= HISTORY_START_BY, str(s.index[0].date()))  # fmt: skip
+        gaps = price_days(h).to_series().diff().dt.days
+        sparse = gaps[gaps > MAX_GAP_DAYS]
+        add(f"{k}: daily from {INIT_START_BY.date()}", "structure", "warn",
+            s.index[0] <= INIT_START_BY and sparse.empty,
+            f"starts {s.index[0].date()}"
+            + (f"; no new price for over {MAX_GAP_DAYS} days until {sparse.index[-1].date()}"
+               if len(sparse) else ""))  # fmt: skip
         # Data integrity: active-return reversals in the fund's own layers (build.qualify_from).
         add(f"{k}: fund prices without suspect reversals", "integrity", "warn", h.flags.empty,
             "; ".join(f"{d.date()} {v:+.2%}" for d, v in h.flags.items()) or "none")  # fmt: skip
@@ -207,9 +230,13 @@ def gate_checks(
                 add(f"{k}: {layer} TE vs fund measurable", "exposure", "warn", False,
                     "under 26 shared weeks")  # fmt: skip
             else:
-                budget = budget_for(layer)
-                add(f"{k}: {layer} TE vs fund <= {budget:.1%}/y", "exposure", "fail",
-                    te <= budget, f"{te:.2%}")  # fmt: skip
+                own = (index_budgets or {}).get(k) if layer == "index" else None
+                budget = own or budget_for(layer)
+                add(f"{k}: {layer} TE vs fund <= {budget:.1%}/y", "exposure", "fail", te <= budget,
+                    f"{te:.2%}, {budget - te:+.2%} to budget"
+                    + (" (budget set for this block)" if own else "")
+                    + (" (index priced hours apart)" if asynchronous and layer == "index" else "")
+                    )  # fmt: skip
             add(f"{k}: {layer} weekly corr >= {MIN_PROXY_CORR}", "exposure", "warn",
                 corr >= MIN_PROXY_CORR, f"{corr:.3f}")  # fmt: skip
             ex = h.exposure.get(layer, {})

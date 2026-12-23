@@ -20,6 +20,9 @@ def test_repo_universe_config_loads() -> None:
     assert {"EQ_GLOBAL", "FI_EUR_GOVT", "RA_GOLD"} <= ids
     p0 = next(b for b in blocks if b.id == "EQ_GLOBAL")
     assert p0.ucits[0].isin == "IE00B4L5Y983"  # the P0 fund (M2-02)
+    # Frozen: EUNL whatever the score says, MSCI World Net before it, no URTH (M2-02, D5-10).
+    assert p0.implementation == p0.ucits[0].listing == "EUNL GY Equity"
+    assert p0.index and p0.index.id == "NDDUWI Index" and p0.us_etf is None
 
 
 def test_registry_rejects_bad_config(tmp_path: Path) -> None:
@@ -51,6 +54,13 @@ def test_registry_rejects_bad_config(tmp_path: Path) -> None:
         "     ucits: [{isin: IE00B4L5Y983, listing: E GY Equity, cleared: [2020-03-16]}]}\n"
     )
     assert load_blocks(bad)[0].ucits[0].cleared == ("2020-03-16",)
+    bad.write_text(
+        "blocks:\n"
+        "  - {id: A, group: equity, index: {id: X}, index_te_budget: 4,\n"
+        "     ucits: [{isin: IE00B4L5Y983, listing: E GY Equity}]}\n"
+    )
+    with pytest.raises(ValueError, match="not a yearly fraction"):
+        load_blocks(bad)
 
 
 # ---- scoring -------------------------------------------------------------------------------
@@ -205,7 +215,7 @@ def test_etf_universe_spec_is_generated_from_the_block_list() -> None:
     spec = universe_spec(
         blocks,
         name="etf-universe",
-        start=date(2005, 1, 1),
+        start=date(1999, 12, 1),
         holdings_dates=year_ends(date(2015, 1, 1), date(2025, 12, 31)),
     )
     committed = (root / "config/bquant/etf-universe.yaml").read_text(encoding="utf-8")
@@ -215,6 +225,8 @@ def test_etf_universe_spec_is_generated_from_the_block_list() -> None:
     for b in blocks:
         for c in b.ucits:
             assert by_id[c.listing or ""]["expected_isin"] == c.isin
+    assert {"FEDL01 Index", "LT09TRUU Index", "MIMUEMRN Index", "MIMUJPNN Index"} <= set(by_id)
+    assert not by_id["FEDL01 Index"]["required"]  # ticker not yet seen in BQuant: warn only
     assert by_id["ESTRON Index"]["role"] == "rate"  # common cash role wins over the proxy role
     assert ds.holdings and len(ds.holdings["funds"]) == sum(len(b.ucits) for b in blocks)
     assert all(len(q["ids"]) <= 10 for q in build_queries(ds))

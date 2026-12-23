@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -303,6 +305,65 @@ def test_block_index_covers_the_time_before_the_fund_benchmark_starts() -> None:
     assert h.basis is not None and h.basis[0] > 0.95  # measured from 2006-07-31 only
 
 
+def test_early_index_joins_on_the_first_shared_day_or_is_left_out_with_a_note() -> None:
+    days = pd.bdate_range("2000-01-03", "2006-12-29")
+    lvl = pd.Series(100 * 1.0002 ** np.arange(len(days)), index=days)
+    lvl[lvl.index >= "2004-12-31"] *= 1.01  # a move on the main index's first day
+    main = lvl[lvl.index >= "2004-12-31"]
+    block = Block(
+        id="T", group="fixed_income", label="", index=Layer("MAIN Index", currency="EUR"),
+        us_etf=None, ucits=(), early_index=Layer("OLD Index", currency="EUR"),
+    )  # fmt: skip
+
+    def run(hole_to: str | None) -> tuple[pd.DataFrame, list[str]]:
+        old = lvl * 3
+        if hole_to:
+            old = old[(old.index < "2004-12-31") | (old.index > hole_to)]
+        px = pd.concat([_px("MAIN Index", "px_last", main.to_numpy(), None, main.index),
+                        _px("OLD Index", "px_last", old.to_numpy(), None, old.index)])  # fmt: skip
+        e = pd.DataFrame()
+        h = block_history(block, UniverseData(px, e, e, e), pd.Timestamp("2006-12-29"))
+        return h.series, h.notes
+
+    for hole in (None, "2004-12-31"):  # with and without a shared price on the first day
+        s, notes = run(hole)
+        assert s.index[0] == days[0]
+        assert any("OLD Index before" in n for n in notes)
+        # No return is lost or doubled: the total growth is that of the full index.
+        assert s["level"].iloc[-1] == pytest.approx(lvl.iloc[-1] / lvl.iloc[0])
+    s, notes = run("2005-01-31")
+    assert s.index[0] == pd.Timestamp("2004-12-31")
+    assert any("its earlier history is not used" in n for n in notes)
+
+
+def test_hedged_block_gets_the_synthetic_carry() -> None:
+    """USD index flat, EUR 1% and USD 5% (ACT/360): the hedged history loses about 4% a year,
+    and EURUSD does not enter."""
+    days = pd.bdate_range("2005-01-03", "2008-12-31")
+    px = pd.concat(
+        [
+            _px("UST Index", "px_last", 100.0, "USD", days),
+            _px("EURUSD Curncy", "px_last", np.linspace(1.2, 1.6, len(days)), "USD", days),
+            _px("EONIA Index", "px_last", 1.0, None, days),
+            _px("FEDL01 Index", "px_last", 5.0, None, days),
+        ]
+    )
+    block = Block(
+        id="H", group="fixed_income", label="", index=Layer("UST Index"), us_etf=None,
+        ucits=(), hedged_to="EUR",
+    )  # fmt: skip
+    e = pd.DataFrame()
+    h = block_history(block, UniverseData(px, e, e, e), days[-1])
+    n = np.diff(days).astype("timedelta64[D]").astype(float)
+    expect = np.prod((1 + 0.01 * n / 360) / (1 + 0.05 * n / 360))
+    assert h.series["level"].iloc[-1] == pytest.approx(expect)
+    assert any("SYNTHETIC hedge" in x for x in h.notes)
+    # Without the US rate the index stays in USD, and the note says so.
+    h = block_history(block, UniverseData(px[px["id"] != "FEDL01 Index"], e, e, e), days[-1])
+    assert h.series["level"].iloc[-1] == pytest.approx(1.0)
+    assert any("hedge carry not modelled" in x for x in h.notes)
+
+
 def test_a_bad_nav_print_delays_qualification_unless_cleared() -> None:
     """Review M1 (SXRM 2010): a +8% NAV print undone the next day, absent from the proxy."""
     days = pd.bdate_range("2009-01-01", "2012-12-31")
@@ -352,3 +413,38 @@ def test_tracking_difference_is_measured_against_the_funds_own_benchmark() -> No
     row = m.iloc[0]
     assert "TD vs own benchmark OWN Index" in row["notes"]
     assert row["tracking_difference_3y"] == pytest.approx(0.0, abs=1e-9)  # NAV = 0.5 x own
+
+
+def test_an_index_priced_hours_apart_validates_the_nav_on_the_wider_budget() -> None:
+    """D5-13 (gold): the NAV comes first; spot gold gets the 10% budget of a US ETF."""
+    days = pd.bdate_range("2005-01-03", "2014-12-31")
+    rng = np.random.default_rng(5)
+    spot = 100 * np.cumprod(1 + rng.normal(0.0002, 0.01, len(days)))
+    fund = spot * np.exp(rng.normal(0, 0.004, len(days)))  # priced at another hour
+    data = UniverseData(
+        pd.concat([_px("XAU Curncy", "px_last", spot, "EUR", days),
+                   _px("G LN Equity", NAV, fund, "EUR", days)]),
+        pd.DataFrame(), pd.DataFrame(), pd.DataFrame(),
+    )  # fmt: skip
+    block = Block(id="AU", group="real_assets", label="", index=Layer("XAU Curncy"), us_etf=None,
+                  ucits=(Candidate("IE0000000001", "G LN Equity"),))  # fmt: skip
+    at = pd.Timestamp("2014-12-31")
+    assert set(block_history(block, data, at).series["layer"]) == {"index"}
+    h = block_history(replace(block, async_index=True), data, at)
+    assert set(h.series["layer"]) == {"index", "ucits"}
+
+
+def test_repeated_index_levels_are_found_in_the_source_currency() -> None:
+    days = pd.bdate_range("2000-01-03", "2000-12-29")
+    usd = pd.Series(np.arange(len(days), dtype=float) + 100, index=days)
+    flat = usd.copy()
+    flat[flat.index < "2000-07-01"] = 100.0  # repeated in USD, moving in EUR
+    data = UniverseData(
+        pd.concat([_px("U Index", "px_last", flat.to_numpy(), "USD", days),
+                   _px("EURUSD Curncy", "px_last", np.linspace(1.0, 0.9, len(days)), "USD", days)]),
+        pd.DataFrame(), pd.DataFrame(), pd.DataFrame(),
+    )  # fmt: skip
+    block = Block(id="E", group="equity", label="", index=Layer("U Index"), us_etf=None, ucits=())
+    h = block_history(block, data, days[-1])
+    assert h.series["ret"].iloc[1:60].abs().min() > 0
+    assert h.repeated[0] == days[1] and h.repeated[-1] == pd.Timestamp("2000-06-30")
