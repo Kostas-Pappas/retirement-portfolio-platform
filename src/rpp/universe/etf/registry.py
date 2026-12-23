@@ -42,6 +42,8 @@ class Block:
     ucits: tuple[Candidate, ...]
     optional: bool = False
     hedged_to: str | None = None
+    # Index whose returns are used before ``index`` starts (IDCOT7TR: 2004-12).
+    early_index: Layer | None = None
     # A fund PK chose for the block (decision log); otherwise the top-scored candidate is used.
     implementation: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
@@ -87,7 +89,7 @@ def load_blocks(path: Path) -> list[Block]:
         if b.get("index") is None and b.get("us_etf") is None:
             raise ValueError(f"block {bid} needs an index or a US ETF for history")
         known = {"id", "group", "label", "index", "us_etf", "ucits", "optional", "hedged_to",
-                 "implementation"}  # fmt: skip
+                 "early_index", "implementation"}  # fmt: skip
         impl = b.get("implementation")
         if impl is not None and impl not in {c.listing for c in cands}:
             raise ValueError(f"block {bid}: implementation {impl!r} is not one of its candidates")
@@ -101,6 +103,7 @@ def load_blocks(path: Path) -> list[Block]:
                 ucits=tuple(cands),
                 optional=bool(b.get("optional", False)),
                 hedged_to=b.get("hedged_to"),
+                early_index=_layer(b.get("early_index")),
                 implementation=str(impl) if impl else None,
                 extra={k: v for k, v in b.items() if k not in known},
             )

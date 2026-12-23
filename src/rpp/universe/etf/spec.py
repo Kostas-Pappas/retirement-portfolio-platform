@@ -40,6 +40,21 @@ COMMON_SECURITIES: tuple[dict[str, Any], ...] = (
         "label": "Euro-area HICP ex tobacco, unrevised",
     },
 )
+# US overnight rate: with the EUR cash rate it gives the carry of EUR-hedged USD blocks (D5-10).
+USD_RATE_ID = "FEDL01 Index"
+HEDGE_SECURITIES: tuple[dict[str, Any], ...] = (
+    {
+        "id": USD_RATE_ID,
+        "role": "rate",
+        "required": False,
+        "expected_name_contains": "Federal Funds",
+        "label": "US federal funds effective rate",
+    },
+    # Not used in any history: the US Treasury index unhedged and EUR-hedged, to check the
+    # synthetic carry against Bloomberg's own.
+    {"id": "LUATTRUU Index", "role": "index", "required": False, "layer": "hedge_check"},
+    {"id": "LUATTREH Index", "role": "index", "required": False, "layer": "hedge_check"},
+)
 CASH_RATE = {
     "day_count": "ACT/360",
     "base": [
@@ -79,9 +94,15 @@ def universe_spec(
     funds: list[str] = []
     for entry in COMMON_SECURITIES:
         add(dict(entry), "common")
+    if any(b.hedged_to for b in blocks):
+        for entry in HEDGE_SECURITIES:
+            add(dict(entry), "common")
     for b in blocks:
         if b.index:
             add({"id": b.index.id, "role": "index", "block": b.id, "layer": "index"}, b.id)
+        if b.early_index:
+            add({"id": b.early_index.id, "role": "index", "block": b.id, "layer": "early_index"},
+                b.id)  # fmt: skip
         if b.us_etf:
             add({"id": b.us_etf.id, "role": "etf_listing", "block": b.id, "layer": "us_etf",
                  "required": False}, b.id)  # fmt: skip

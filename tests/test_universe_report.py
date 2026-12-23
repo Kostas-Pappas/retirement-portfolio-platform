@@ -109,6 +109,21 @@ def test_gate_fails_when_a_proxy_does_not_track_the_fund() -> None:
     assert gate.loc["EQ: index weekly corr >= 0.8", "severity"] == "warn"
 
 
+def test_gate_lists_blocks_that_are_late_or_sparse_from_2000() -> None:
+    def row(days: pd.DatetimeIndex) -> pd.Series:
+        s = pd.DataFrame({"ret": 0.0, "layer": "index", "level": 1.0}, index=days)
+        h = BlockHistory("EQ", "X", s, {}, pd.DataFrame(columns=["from", "to"]))
+        return gate_checks({"EQ": h}, pd.DataFrame()).set_index("check").filter(
+            like="daily from 2000", axis=0).iloc[0]  # fmt: skip
+
+    full = pd.bdate_range("1999-12-01", "2010-12-31")
+    assert row(full)["result"] and row(full)["severity"] == "warn"
+    assert "starts 2005-02-18" in row(full[full >= "2005-02-18"])["detail"]
+    monthly = pd.date_range("1999-12-31", "2007-09-30", freq="ME").union(full[full >= "2007-10-01"])
+    r = row(monthly)
+    assert not r["result"] and "gaps over 10 days until 2007-09-30" in r["detail"]
+
+
 def test_suspect_days_are_large_moves_reversed_next_day() -> None:
     r = pd.Series(np.tile([0.001, -0.001], 50), index=pd.bdate_range("2020-01-01", periods=100))
     r.iloc[70], r.iloc[71] = 0.03, -0.029  # bad print, reversed

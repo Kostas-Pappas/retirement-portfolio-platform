@@ -14,7 +14,10 @@ blocks:
     group: equity
     label: "Global developed (single-fund option; P0)"
     index: {id: "NDDUWI Index", label: "MSCI World Net TR USD"}
-    us_etf: {id: "URTH US Equity", label: "iShares MSCI World ETF"}
+    # P0 is frozen on EUNL with the MSCI World Net index before it (M2-02, D5-10): no US ETF layer
+    # (URTH) and no choice by score.
+    us_etf: null
+    implementation: "EUNL GY Equity"
     ucits:
       - {isin: IE00B4L5Y983, listing: "EUNL GY Equity", label: "iShares Core MSCI World (Acc)"}
       - {isin: IE00BJ0KDQ92, listing: "XDWD GY Equity", label: "Xtrackers MSCI World 1C"}
@@ -43,14 +46,16 @@ blocks:
     index: {id: "MSDEEMUN Index", label: "MSCI EMU Net TR EUR"}
     us_etf: {id: "EZU US Equity", label: "iShares MSCI Eurozone ETF"}
     ucits:
-      - {isin: IE00B53QG562, listing: "SXR7 GY Equity", label: "iShares Core MSCI EMU (Acc)"}
+      - {isin: IE00B53QG562, listing: "SXR7 GY Equity", label: "iShares Core MSCI EMU (Acc)",
+         benchmark: "M7EM Index"}  # fund_benchmark_prim; MSDEEMUN has only monthly prices before 2007-10
   - id: EQ_JAPAN
     group: equity
     label: "Japan"
     index: {id: "NDDUJN Index", label: "MSCI Japan Net TR USD"}
     us_etf: {id: "EWJ US Equity", label: "iShares MSCI Japan ETF"}
     ucits:
-      - {isin: IE00B4L5YX21, listing: "EUNN GY Equity", label: "iShares Core MSCI Japan IMI (Acc); benchmark MIMUJPNN"}
+      - {isin: IE00B4L5YX21, listing: "EUNN GY Equity", label: "iShares Core MSCI Japan IMI (Acc)",
+         benchmark: "MIMUJPNN Index"}  # MSCI Japan IMI Net TR USD (fund_benchmark_prim)
       - {isin: IE00B53QDK08, listing: "SXR5 GY Equity", label: "iShares MSCI Japan (Acc)"}
       - {isin: LU0274209740, listing: "XMJP GY Equity", label: "Xtrackers MSCI Japan 1C"}
   - id: EQ_PACIFIC_EX_JAPAN
@@ -66,7 +71,8 @@ blocks:
     index: {id: "NDUEEGF Index", label: "MSCI Emerging Markets Net TR USD"}
     us_etf: {id: "EEM US Equity", label: "iShares MSCI Emerging Markets ETF"}
     ucits:
-      - {isin: IE00BKM4GZ66, listing: "IS3N GY Equity", label: "iShares Core MSCI EM IMI (Acc); benchmark MIMUEMRN (IMI, not NDUEEGF)"}
+      - {isin: IE00BKM4GZ66, listing: "IS3N GY Equity", label: "iShares Core MSCI EM IMI (Acc)",
+         benchmark: "MIMUEMRN Index"}  # MSCI EM IMI Net TR USD, not NDUEEGF (fund_benchmark_prim)
       - {isin: IE00BTJRMP35, listing: "XMME GY Equity", label: "Xtrackers MSCI Emerging Markets 1C"}
   - id: EQ_GLOBAL_SMALL
     group: equity
@@ -120,13 +126,15 @@ blocks:
     group: fixed_income
     label: "US Treasuries, unhedged"
     index: {id: "IDCOT7TR Index", label: "ICE US Treasury 7-10y TR USD (SXRM benchmark; history from 2004-12)"}
-    us_etf: null  # GOVT is all maturities; the 7-10y index already covers 2005+
+    early_index: {id: "LT09TRUU Index", currency: USD, label: "Bloomberg US Treasury 7-10y TR USD (from 1994)"}
+    us_etf: null  # GOVT is all maturities; the 7-10y indices already cover 2000+
     ucits:
       - {isin: IE00B3VWN518, listing: "SXRM GY Equity", label: "iShares $ Treasury Bond 7-10yr (Acc)"}
   - id: FI_UST_EURH
     group: fixed_income
     label: "US Treasuries, EUR-hedged"
     index: {id: "IDCOT7TR Index", label: "ICE US Treasury 7-10y TR USD (IBB1 benchmark; EUR hedge synthesised)"}
+    early_index: {id: "LT09TRUU Index", currency: USD, label: "Bloomberg US Treasury 7-10y TR USD (from 1994)"}
     us_etf: null
     hedged_to: EUR
     ucits:
