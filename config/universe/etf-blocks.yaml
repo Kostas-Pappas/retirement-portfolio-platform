@@ -156,6 +156,9 @@ blocks:
     label: "Gold (ETC, non-UCITS; tax CONFIRM)"
     index: {id: "XAU Curncy", currency: USD, label: "Gold spot USD/oz (LBMA fix GOLDLNPM has no px_last in BQL; crncy() says XAU)"}
     us_etf: {id: "GLD US Equity", label: "SPDR Gold Shares"}
+    # PK decision D5-13: spot gold is priced hours after the fund's close, like a US ETF, so its
+    # gate budget is 10% (measured 3.89%/y; GLD 3.78%).
+    index_te_budget: 0.10
     ucits:  # ETCs, not UCITS: hard filter `ucits` is waived for this block by design
       - {isin: DE000A0S9GB0, listing: "4GLD GY Equity", label: "Xetra-Gold"}
       - {isin: IE00B4ND3602, listing: "IGLN LN Equity", label: "iShares Physical Gold ETC"}
