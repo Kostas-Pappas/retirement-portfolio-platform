@@ -141,6 +141,7 @@ class FakeBql:
             "replication_strategy": lambda i: "Optimized",
             "fund_domicile_typ": lambda i: "Ireland",
             "cntry_of_domicile": lambda i: "IE",
+            "fund_benchmark_prim": lambda i: "NDDUWI",
         }
         if item in static:
             return pd.DataFrame(
@@ -186,6 +187,8 @@ class FakeBql:
             tr = base * np.exp(0.00005 * np.arange(n))
             first = full.get_indexer([dates[0]])[0]
             values = tr / tr[first] * base[first]
+        elif item == "fund_net_asset_val":
+            values = base * np.exp(0.00005 * np.arange(n))  # accumulating: NAV grows like TR
         elif item == "fund_total_assets":
             values = np.full(n, 70_000.0)
         elif item == "eco_release_dt":

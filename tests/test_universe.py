@@ -31,6 +31,26 @@ def test_registry_rejects_bad_config(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError, match="in both"):
         load_blocks(bad)
+    bad.write_text(
+        "blocks:\n"
+        "  - {id: A, group: equity, index: {id: X}, implementation: Z GY Equity,\n"
+        "     ucits: [{isin: IE00B4L5Y983, listing: E GY Equity}]}\n"
+    )
+    with pytest.raises(ValueError, match="not one of its candidates"):
+        load_blocks(bad)
+    bad.write_text(
+        "blocks:\n"
+        "  - {id: A, group: equity, index: {id: X},\n"
+        "     ucits: [{isin: IE00B4L5Y983, listing: E GY Equity, cleared: ['16/03/2020']}]}\n"
+    )
+    with pytest.raises(ValueError, match="cleared flag"):
+        load_blocks(bad)
+    bad.write_text(
+        "blocks:\n"
+        "  - {id: A, group: equity, index: {id: X},\n"
+        "     ucits: [{isin: IE00B4L5Y983, listing: E GY Equity, cleared: [2020-03-16]}]}\n"
+    )
+    assert load_blocks(bad)[0].ucits[0].cleared == ("2020-03-16",)
 
 
 # ---- scoring -------------------------------------------------------------------------------

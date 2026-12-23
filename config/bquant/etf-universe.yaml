@@ -193,6 +193,11 @@ securities:
   block: FI_EUR_GOVT
   layer: ucits
   expected_isin: LU0290355717
+- id: QW1A Index
+  role: index
+  block: FI_EUR_GOVT
+  layer: fund_benchmark
+  required: false
 - id: LET1TREU Index
   role: index
   block: FI_EUR_GOVT_1_3
@@ -207,6 +212,11 @@ securities:
   block: FI_EUR_GOVT_1_3
   layer: ucits
   expected_isin: LU0290356871
+- id: IBXXEUZ1 Index
+  role: index
+  block: FI_EUR_GOVT_1_3
+  layer: fund_benchmark
+  required: false
 - id: BEIG1T Index
   role: index
   block: FI_EUR_LINKERS
@@ -286,6 +296,11 @@ securities:
   block: RA_GLOBAL_REITS
   layer: ucits
   expected_isin: IE00B1FZS350
+- id: TENGDNU Index
+  role: index
+  block: RA_GLOBAL_REITS
+  layer: fund_benchmark
+  required: false
 cash_rate:
   day_count: ACT/360
   base:

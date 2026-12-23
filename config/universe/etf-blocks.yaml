@@ -81,9 +81,11 @@ blocks:
     label: "EUR government, all maturities"
     index: {id: "LEATTREU Index", label: "Bloomberg Euro Treasury TR EUR"}
     us_etf: null
+    implementation: "DBXN GY Equity"  # PK decision D5-05 (2026-12-21), not the score
     ucits:
       - {isin: IE00B4WXJJ64, listing: "EUNH GY Equity", label: "iShares Core Euro Govt Bond (Dist)"}
-      - {isin: LU0290355717, listing: "DBXN GY Equity", label: "Xtrackers II Eurozone Government Bond 1C"}
+      - {isin: LU0290355717, listing: "DBXN GY Equity", label: "Xtrackers II Eurozone Government Bond 1C",
+         benchmark: "QW1A Index"}  # iBoxx EUR Eurozone Sovereign (fund_benchmark_prim, check 5)
   - id: FI_EUR_GOVT_1_3
     group: fixed_income
     label: "EUR government 1-3y"
@@ -91,7 +93,8 @@ blocks:
     us_etf: null
     ucits:
       - {isin: IE00B14X4Q57, listing: "IBGS NA Equity", label: "iShares Euro Govt Bond 1-3yr (Dist)"}
-      - {isin: LU0290356871, listing: "DBXP GY Equity", label: "Xtrackers II Eurozone Government Bond 1-3 1C"}
+      - {isin: LU0290356871, listing: "DBXP GY Equity", label: "Xtrackers II Eurozone Government Bond 1-3 1C",
+         benchmark: "IBXXEUZ1 Index"}  # iBoxx EUR Eurozone Sovereign 1-3 (fund_benchmark_prim)
   - id: FI_EUR_LINKERS
     group: fixed_income
     label: "EUR inflation-linked government"
@@ -151,4 +154,4 @@ blocks:
     index: {id: "TRNGLU Index", label: "FTSE EPRA Nareit Developed Net TR USD"}
     us_etf: {id: "REET US Equity", label: "iShares Global REIT ETF"}
     ucits:
-      - {isin: IE00B1FZS350, listing: "IQQ6 GY Equity", label: "iShares Developed Markets Property Yield (Dist)"}
+      - {isin: IE00B1FZS350, listing: "IQQ6 GY Equity", label: "iShares Developed Markets Property Yield (Dist)", benchmark: "TENGDNU Index"}  # FTSE EPRA Nareit Dev Dividend+ (fund_benchmark_prim, check 5)

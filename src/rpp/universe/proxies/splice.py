@@ -17,7 +17,9 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-ORDER = ("ucits", "us_etf", "index")
+# ucits = the fund's NAV total return; ucits_close = its exchange closes, used only where it has
+# no usable NAV and the closes qualify (decision D5-05).
+ORDER = ("ucits", "ucits_close", "us_etf", "index")
 
 
 @dataclass(frozen=True)

@@ -34,7 +34,7 @@ from typing import Any, Protocol
 
 from rpp.data.bundle import FORMAT, FORMAT_VERSION, MANIFEST_NAME, RAW_DIR, sha256_file
 
-DOWNLOADER_VERSION = "1.2.0"
+DOWNLOADER_VERSION = "1.3.0"
 # BQL refuses very long daily series ("BQLLargeQueryError": ~30 years of one id fails, 12 years of
 # 9 ids works; 2026-12-21). Long ranges are split into windows and big id lists into batches.
 DEFAULT_MAX_YEARS = 10
@@ -92,6 +92,8 @@ FIELD_PLAN: tuple[FieldPlan, ...] = (
     FieldPlan(
         "reference", "replication_strategy", "replication_strategy()", ("etf_listing",), False
     ),
+    # The fund's own primary benchmark, as a bare ticker ("QW1A" for DBXN: check 5, 2026-12-21).
+    FieldPlan("reference", "fund_benchmark_prim", "fund_benchmark_prim()", ("etf_listing",), False),
     FieldPlan("reference", "fund_domicile_typ", "fund_domicile_typ()", ("etf_listing",), False),
     FieldPlan("reference", "cntry_of_domicile", "cntry_of_domicile()", ("etf_listing",), False),
     # Daily prices. px_last uses the spec's ca_adj (RAW = unadjusted, for the ledger).
@@ -120,6 +122,15 @@ FIELD_PLAN: tuple[FieldPlan, ...] = (
         ("etf_listing",),
         False,
         overlap_days=CHAIN_OVERLAP_DAYS,
+    ),
+    # NAV per share (decision D5-05: NAV first). Daily only: per=M returned no values for any of
+    # the 29 funds in check 5 (2026-12-21), while per=D gave DBXN's NAV from 2007-06-08.
+    FieldPlan(
+        "prices",
+        "fund_net_asset_val",
+        "fund_net_asset_val(" + _RANGE + ",fill=NA)",
+        ("etf_listing",),
+        False,
     ),
     FieldPlan(
         "aum",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,12 @@ class Candidate:
     isin: str
     listing: str | None
     label: str = ""
+    # The fund's own benchmark when it is not the block index (DBXN tracks iBoxx QW1A, the block
+    # index is Bloomberg's): the history is rebuilt from it (decision D5-05).
+    benchmark: str | None = None
+    # Suspect-move flags investigated and found genuine (ISO dates): they no longer block the
+    # fund's NAV or closes from qualifying (decision D5-05: flags are investigated, not deleted).
+    cleared: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -35,6 +42,8 @@ class Block:
     ucits: tuple[Candidate, ...]
     optional: bool = False
     hedged_to: str | None = None
+    # A fund PK chose for the block (decision log); otherwise the top-scored candidate is used.
+    implementation: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -65,12 +74,23 @@ def load_blocks(path: Path) -> list[Block]:
             if isin in isins:
                 raise ValueError(f"ISIN {isin} in both {isins[isin]} and {bid}")
             isins[isin] = bid
-            cands.append(Candidate(isin, c.get("listing"), str(c.get("label", ""))))
+            bmk = str(c["benchmark"]) if c.get("benchmark") else None
+            cleared = tuple(str(d) for d in c.get("cleared") or ())
+            for d in cleared:
+                try:
+                    date.fromisoformat(d)
+                except ValueError:
+                    raise ValueError(f"block {bid}: cleared flag {d!r} is not a date") from None
+            cands.append(Candidate(isin, c.get("listing"), str(c.get("label", "")), bmk, cleared))
         if not cands:
             raise ValueError(f"block {bid} has no UCITS candidates")
         if b.get("index") is None and b.get("us_etf") is None:
             raise ValueError(f"block {bid} needs an index or a US ETF for history")
-        known = {"id", "group", "label", "index", "us_etf", "ucits", "optional", "hedged_to"}
+        known = {"id", "group", "label", "index", "us_etf", "ucits", "optional", "hedged_to",
+                 "implementation"}  # fmt: skip
+        impl = b.get("implementation")
+        if impl is not None and impl not in {c.listing for c in cands}:
+            raise ValueError(f"block {bid}: implementation {impl!r} is not one of its candidates")
         blocks.append(
             Block(
                 id=bid,
@@ -81,6 +101,7 @@ def load_blocks(path: Path) -> list[Block]:
                 ucits=tuple(cands),
                 optional=bool(b.get("optional", False)),
                 hedged_to=b.get("hedged_to"),
+                implementation=str(impl) if impl else None,
                 extra={k: v for k, v in b.items() if k not in known},
             )
         )
