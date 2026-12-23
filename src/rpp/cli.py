@@ -248,6 +248,7 @@ def _backtest(args: argparse.Namespace) -> int:
 
 
 def _study(args: argparse.Namespace) -> int:
+    from rpp.research.methods import load_methods, run_methods, write_methods
     from rpp.research.study import load_study, run_study, write_study
     from rpp.storage.hashing import sha256_file
 
@@ -255,17 +256,36 @@ def _study(args: argparse.Namespace) -> int:
     if files is None:
         return 2
     ws = Workspace(root=args.root.resolve())
-    study = load_study(files["study"])
-    x = _inputs(ws, files, study.blocks, None)
+    by_method = "\nmethods:" in files["study"].read_text(encoding="utf-8")
+    methods = load_methods(files["study"]) if by_method else None
+    mixes = None if by_method else load_study(files["study"])
+    blocks = methods.blocks if methods else mixes.blocks if mixes else set()
+    x = _inputs(ws, files, blocks, None)
     if x is None:
         return 2
     # A trial is the same trial only on the same data, blocks, tax rules and costs.
     with open_reader(ws) as reader:
         data = [r.run_id for r in reader.completed_runs("ingest")]
     context = "|".join([*data, *(sha256_file(f) for k, f in files.items() if k != "study")])
-    rep = run_study(study, x, context, lambda m: print(m, file=sys.stderr))
-    print(_publish(ws, "study", files, x, lambda run, src: write_study(rep, run, src),
-                   trials=len(rep.tables["trials"])))  # fmt: skip
+
+    def say(m: str) -> None:
+        print(m, file=sys.stderr)
+
+    if methods:
+        tables, starts = run_methods(methods, x, context, say)
+        trials = len(tables["trials"])
+
+        def write(run: StagedRun, src: str) -> str:
+            return write_methods(methods, tables, starts, run, src)
+    else:
+        assert mixes is not None
+        rep = run_study(mixes, x, context, say)
+        trials = len(rep.tables["trials"])
+
+        def write(run: StagedRun, src: str) -> str:
+            return write_study(rep, run, src)
+
+    print(_publish(ws, "study", files, x, write, trials=trials))
     return 0
 
 
