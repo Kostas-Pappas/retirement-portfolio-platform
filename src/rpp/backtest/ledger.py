@@ -515,6 +515,8 @@ class Ledger:
                 need = due - sum(o.amount for o in out if o.currency == "EUR") - self.cash["EUR"]
                 if need > 0:
                     for t in policy.raise_cash(self._view(d, k, previous), need):
+                        if t.units > 0:  # orders() then sizes on last-close values, never on fills
+                            raise ValueError(f"{d}: raise_cash may only sell, got {t}")
                         self._trade(t, k)
             for c in out:
                 self._contribution(c)

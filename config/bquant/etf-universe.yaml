@@ -341,51 +341,51 @@ securities:
   required: false
 - id: CLOA GY Equity
   role: etf_listing
-  block: eur_aaa_clo
+  group: eur_aaa_clo
   layer: watch
   required: false
   expected_isin: IE000Y2JPPS4
 - id: JCL0 GY Equity
   role: etf_listing
-  block: eur_aaa_clo
+  group: eur_aaa_clo
   layer: watch
   required: false
   expected_isin: LU2941599081
 - id: EAAA GY Equity
   role: etf_listing
-  block: eur_aaa_clo
+  group: eur_aaa_clo
   layer: watch
   required: false
   expected_isin: LU2825556892
 - id: PCL0 GY Equity
   role: etf_listing
-  block: eur_aaa_clo
+  group: eur_aaa_clo
   layer: watch
   required: false
   expected_isin: IE000JTHNWF0
 - id: SPBDAL Index
   role: index
-  block: us_loans
+  group: us_loans
   layer: research
   required: false
 - id: SPBDLL Index
   role: index
-  block: us_loans
+  group: us_loans
   layer: research
   required: false
 - id: BKLN US Equity
   role: etf_listing
-  block: us_loans
+  group: us_loans
   layer: research
   required: false
 - id: SRLN US Equity
   role: etf_listing
-  block: us_loans
+  group: us_loans
   layer: research
   required: false
 - id: JAAA US Equity
   role: etf_listing
-  block: us_aaa_clo
+  group: us_aaa_clo
   layer: research
   required: false
 cash_rate:

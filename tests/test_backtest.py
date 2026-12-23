@@ -20,6 +20,8 @@ from rpp.backtest.engine import (
     model_market,
     run_backtest,
 )
+from rpp.backtest.ledger import Trade
+from rpp.backtest.policy import TargetWeights
 from rpp.backtest.report import Inputs, Window, build_backtest, load_plan, write_backtest
 from rpp.config.models import TaxScenarioId as S
 from rpp.costs.ibkr import CostSchedule
@@ -212,6 +214,13 @@ def test_new_money_goes_to_what_lags_and_withdrawals_come_from_what_leads() -> N
     assert attr.return_attribution(r).sum() == pytest.approx((1 + twr).prod() - 1, abs=1e-9)
 
 
+def test_raising_cash_by_buying_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    trade = Trade(date(2024, 3, 1), FUND["A"].listing, 1.0, 120.0)
+    monkeypatch.setattr(TargetWeights, "raise_cash", lambda self, view, need: [trade])
+    with pytest.raises(ValueError, match="may only sell"):
+        _run(GOLDEN, cash_flow=CashFlow(-1_000.0))
+
+
 def test_withdrawal_on_a_rebalance_day_leaves_the_targets_right() -> None:
     r = _run(GOLDEN, cash_flow=CashFlow(-2_000.0))
     row = r.daily.loc["2024-04-01"]
@@ -330,6 +339,12 @@ def test_report_runs_everything_and_is_published(writer: tuple[RunStore, object]
     b = rep.tables["equity_risk_budget"].set_index(["window", "portfolio"])
     assert b.loc[("extended", "MIX"), "equity_weight"] == pytest.approx(0.7)
     assert b.loc[("extended", "MIX"), "sleeve_share_of_equity_capital"] == pytest.approx(2 / 7)
+    w = rep.tables["spread_sensitivity"]
+    w = w[w["portfolio"] == "MIX"].set_index("spread_multiple")
+    assert w.loc[1, "end_eur"] == s.loc[("extended", "MIX", "TAX-BASE"), "end_eur"]
+    assert w["end_eur"].is_monotonic_decreasing
+    # Paid in proportion to the spread, a little less as the portfolio is smaller.
+    assert w.loc[10, "spread_eur"] == pytest.approx(10 * w.loc[1, "spread_eur"], rel=0.02)
     r = rep.tables["risk_contributions"]
     assert r.groupby(["window", "portfolio"])["vol_share"].sum().to_numpy() == pytest.approx(1.0)
 

@@ -12,7 +12,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -51,6 +51,20 @@ RISK_WEEKS = "W-FRI"
 # hours from the NAV, so only the yearly return is held tight; the tracking error is shown.
 MAX_LISTING_GAP = 0.0025
 EXACT = 1e-8
+# Spreads are today's for every year. These multiples of them, over the whole history, are an upper
+# bound for the wide spreads of a crisis such as 2008, which lasted months.
+SPREAD_MULTIPLES = (1, 5, 10)
+_AT_TARGET = (
+    "At the target weights, with one covariance of weekly returns over the whole period: not the "
+    "drifting weights or changing risk of each day."
+)
+NOTES: dict[str, list[str]] = {
+    "risk_contributions": [_AT_TARGET, ""],
+    "equity_risk_budget": [_AT_TARGET, ""],
+    "spread_sensitivity": [
+        "Today's bid-ask spreads are used for every year; here they are 5 and 10 times wider in "
+        "every year, more than a crisis of a few months would cost.", ""],
+}  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -241,7 +255,7 @@ def build_backtest(plan: Plan, x: Inputs) -> BacktestReport:
     results: dict[tuple[str, str, str], BacktestResult] = {}
     t: dict[str, list[Any]] = {k: [] for k in (
         "summary", "return_attribution", "risk_contributions", "equity_risk_budget",
-        "rolling", "subperiods", "stress", "listing_check", "exposure",
+        "rolling", "subperiods", "stress", "spread_sensitivity", "listing_check", "exposure",
         "concentration")}  # fmt: skip
     navs: dict[str, pd.Series] = {}
     checks: list[tuple[str, bool, str]] = []
@@ -298,6 +312,15 @@ def build_backtest(plan: Plan, x: Inputs) -> BacktestReport:
                         )  # fmt: skip
                 if w.id != longest:
                     continue
+                for m in SPREAD_MULTIPLES:
+                    wide = res if m == 1 else run_backtest(
+                        p, x.histories, fund, market, x.costs, replace(spreads, multiplier=m),
+                        x.tax, sc, begin.date(), w.end or x.end, x.capital_eur)  # fmt: skip
+                    t["spread_sensitivity"].append(
+                        {**keys, "spread_multiple": m, "end_eur": wide.nav().iloc[-1],
+                         "cagr": perf.cagr(perf.twr_returns(wide.nav(), wide.flows())),
+                         "spread_eur": float(wide.ledger.journal["spread_cost"].sum())}
+                    )  # fmt: skip
                 for kind, spans in (("subperiods", plan.subperiods), ("stress", plan.stress)):
                     for s in spans:
                         lo = pd.Timestamp(s.start)
@@ -392,6 +415,9 @@ def markdown(rep: BacktestReport, plan: Plan, source: str) -> str:
         ("Rolling returns per year", "rolling", {
             "window": "", "portfolio": "", "years": "", "worst": ".1%", "median": ".1%",
             "best": ".1%", "share_negative": ".0%"}),
+        ("Wider spreads over the whole history", "spread_sensitivity", {
+            "window": "", "portfolio": "", "spread_multiple": ".0f", "end_eur": ",.0f",
+            "cagr": ".2%", "spread_eur": ",.0f"}),
         ("Risk contributions at target weights (weekly)", "risk_contributions", {
             "window": "", "portfolio": "", "block": "", "weight": ".0%", "vol_share": ".0%",
             "es95_share": ".0%"}),
@@ -410,7 +436,7 @@ def markdown(rep: BacktestReport, plan: Plan, source: str) -> str:
     e = t["exposure"]
     t = {**t, "currency": e[(e["kind"] == "currency") & (e["weight"] >= 0.01)]}
     for title, key, c in sections:
-        out += ["", f"## {title}", "", table(t[key], c)]
+        out += ["", f"## {title}", "", *NOTES.get(key, []), table(t[key], c)]
     if len(bad):
         out += ["", "## Failed checks", ""]
         out += [f"- {r.check}: {r.detail}" for r in bad.itertuples()]

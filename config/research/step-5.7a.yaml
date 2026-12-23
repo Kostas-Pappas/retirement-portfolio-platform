@@ -1,0 +1,77 @@
+# Step 5.7, part 1: risk level, bond mix and rebalancing rule (Phase 2 §1.1, §4.4, §5.2; D5-15, D5-16).
+#
+# WRITTEN BEFORE THE RESULTS (M2-08). What was already known when this file was written: the returns
+# of the single bond types from 2005 and the results of P0, R1 and R2. The mixes below were not run.
+#
+# How a candidate is judged, against the control, per period:
+# * Paired block bootstrap of monthly real returns, 90% interval. Year-20 wealth from the candidate's
+#   growth and volatility: median, and the 5th percentile (a lognormal reading, ASSUMPTION).
+# * pass: median at least EUR 20,000 higher, its interval above zero, and the interval of the 5th
+#   percentile's difference not below zero (M2-07). fail: the median gain is under EUR 20,000, or the
+#   whole interval of the 5th percentile's difference is below zero. Anything else: inconclusive.
+# * The control stays unless a candidate passes from 2015 and its median gain is also positive from
+#   2005. If the sign differs between the periods the result is called period-dependent.
+# * A rebalancing rule must also beat the control by more than the choice of month does.
+# * Bond mixes: past returns came with a long fall in yields, so they say little about the future.
+#   A mix with lower volatility (90% interval below zero) and a smaller worst fall in both periods is
+#   put on the SHORTLIST for the Monte Carlo step (5.10), whatever its return.
+# * The bond share itself gets no verdict: it is the client's risk decision (M2-01).
+# These historical verdicts are a preview. The binding test is on the simulated paths of 5.10.
+id: step-5.7a
+equity: {EQ_GLOBAL: 64, EQ_EMERGING: 8}       # proportions inside the share part, as in P0
+control_bonds: {FI_EUR_GOVT: 0.20, FI_UST_EURH: 0.08}
+control_rule: quarterly
+min_trade_eur: 500
+hurdle_eur: 20000
+horizon_years: 20
+bootstrap: {draws: 5000, block_months: 12, other_blocks: [6, 24], level: 0.90, seed: 57}
+
+windows:
+  - {id: primary, label: "2015 onward (primary)", start: 2015-01-01}
+  - {id: extended, label: "2005 onward (robustness, partly proxies)", start: 2005-01-01}
+
+# Total share of bonds, split 20/8 as in the control.
+bond_shares: [0.0, 0.10, 0.20, 0.28, 0.40, 0.50]
+
+# What the 28 points of bonds are made of. Shares stay at 72.
+bond_mixes:
+  - {id: EUGOV28, question: "No US bonds, so no hedging at all?", bonds: {FI_EUR_GOVT: 0.28}}
+  - {id: EUGOV14_UST14, question: "Half and half?", bonds: {FI_EUR_GOVT: 0.14, FI_UST_EURH: 0.14}}
+  - {id: EUGOV8_UST20, question: "Mostly US?", bonds: {FI_EUR_GOVT: 0.08, FI_UST_EURH: 0.20}}
+  - {id: UST28, question: "Only US Treasuries?", bonds: {FI_UST_EURH: 0.28}}
+  - {id: SHORT28, question: "Only 1-3 year euro government bonds?", bonds: {FI_EUR_GOVT_1_3: 0.28}}
+  - {id: SHORT14_EUGOV14, question: "Half short, half all maturities?",
+     bonds: {FI_EUR_GOVT_1_3: 0.14, FI_EUR_GOVT: 0.14}}
+  - {id: SHORT14_UST14, question: "Short euro bonds with longer US Treasuries?",
+     bonds: {FI_EUR_GOVT_1_3: 0.14, FI_UST_EURH: 0.14}}
+  - {id: EUGOV14_UST7_EUCORP7, question: "A quarter in euro corporates?",
+     bonds: {FI_EUR_GOVT: 0.14, FI_UST_EURH: 0.07, FI_EUR_IG_CORP: 0.07}}
+  - {id: EUGOV14_UST7_USCORP7, question: "A quarter in US corporates?",
+     bonds: {FI_EUR_GOVT: 0.14, FI_UST_EURH: 0.07, FI_USD_IG_CORP_EURH: 0.07}}
+  - {id: FOUR_EQUAL, question: "Government and corporate, euro and US, equal parts?",
+     bonds: {FI_EUR_GOVT: 0.07, FI_UST_EURH: 0.07, FI_EUR_IG_CORP: 0.07, FI_USD_IG_CORP_EURH: 0.07}}
+  - {id: CORP28, question: "Only corporates?",
+     bonds: {FI_EUR_IG_CORP: 0.14, FI_USD_IG_CORP_EURH: 0.14}}
+  - {id: EUGOV14_UST7_LINK7, question: "A quarter in inflation-linked bonds?",
+     bonds: {FI_EUR_GOVT: 0.14, FI_UST_EURH: 0.07, FI_EUR_LINKERS: 0.07}}
+
+# On the control's weights. Thresholds alone are looked at every day.
+rebalancing:
+  - {id: none, check: none}
+  - {id: annual, check: annual}
+  - {id: semiannual, check: semiannual}
+  - {id: quarterly, check: quarterly}
+  - {id: "3 points", check: daily, threshold_abs: 0.03}
+  - {id: "5 points", check: daily, threshold_abs: 0.05}
+  - {id: "10 points", check: daily, threshold_abs: 0.10}
+  - {id: "20% of target", check: daily, threshold_rel: 0.20}
+  - {id: "quarterly, 3 points", check: quarterly, threshold_abs: 0.03}
+  - {id: "quarterly, 5 points", check: quarterly, threshold_abs: 0.05}
+  - {id: "quarterly, 10 points", check: quarterly, threshold_abs: 0.10}
+  - {id: "quarterly, 20% of target", check: quarterly, threshold_rel: 0.20}
+
+# ASSUMPTION: amounts per month, not indexed. The withdrawal is 4% a year of the first EUR 400,000.
+cash_flows:
+  - {id: "pays in 1,000 a month", monthly_eur: 1000}
+  - {id: "takes out 1,333 a month", monthly_eur: -1333}
+cash_flow_rules: [none, annual, quarterly, "5 points"]

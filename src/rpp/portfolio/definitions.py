@@ -22,15 +22,21 @@ class Check(StrEnum):
     DAILY = "daily"
 
 
+MONTHS = {Check.ANNUAL: 12, Check.SEMIANNUAL: 6, Check.QUARTERLY: 3, Check.MONTHLY: 1}
+
+
 @dataclass(frozen=True)
 class RebalanceRule:
     """Look at the weights every ``check`` period, on its first trading day. Without a threshold,
     trade back to target each time; with one, only if some weight is off by more than
-    ``threshold_abs`` (points of the portfolio) or ``threshold_rel`` (share of its target)."""
+    ``threshold_abs`` (points of the portfolio) or ``threshold_rel`` (share of its target).
+    ``offset_months`` moves the periods: quarterly with 1 looks in February, May, August and
+    November."""
 
     check: Check = Check.QUARTERLY
     threshold_abs: float | None = None
     threshold_rel: float | None = None
+    offset_months: int = 0
 
     def __post_init__(self) -> None:
         for t in (self.threshold_abs, self.threshold_rel):
@@ -38,6 +44,8 @@ class RebalanceRule:
                 raise ValueError(f"rebalancing threshold {t} is not between 0 and 1")
         if self.check is Check.DAILY and self.threshold_abs is None and self.threshold_rel is None:
             raise ValueError("a daily check needs a threshold")
+        if not 0 <= self.offset_months < MONTHS.get(self.check, 1):
+            raise ValueError(f"offset of {self.offset_months} months for a {self.check} check")
 
 
 @dataclass(frozen=True)
@@ -76,8 +84,9 @@ def load_portfolios(path: Path) -> list[Portfolio]:
     for p in raw["portfolios"]:
         r = {**(raw.get("rebalance") or {}), **(p.get("rebalance") or {})}
         rule = RebalanceRule(
-            Check(r.get("check", "quarterly")), r.get("threshold_abs"), r.get("threshold_rel")
-        )
+            Check(r.get("check", "quarterly")), r.get("threshold_abs"), r.get("threshold_rel"),
+            int(r.get("offset_months", 0)),
+        )  # fmt: skip
         sleeves = {
             str(s): {str(b): float(x) for b, x in bs.items()} for s, bs in p["sleeves"].items()
         }

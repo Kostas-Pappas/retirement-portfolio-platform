@@ -33,7 +33,7 @@ from rpp.universe.etf.build import (
     te_budget,
 )
 from rpp.universe.etf.registry import Block, Extra
-from rpp.universe.etf.watch import watch_table
+from rpp.universe.etf.watch import SOLID_MONTHS, watch_table
 
 # Real-data gate (plan for 5.4a): the P0 fund overlaps another MSCI World fund almost fully.
 P0_FUND = "EUNL GY Equity"  # iShares Core MSCI World, IE00B4L5Y983
@@ -321,6 +321,7 @@ def write_report(rep: UniverseReport, out: Path, as_of: pd.Timestamp, source: st
     if len(rep.watch):
         rep.watch.to_csv(out / "watch_list.csv", index=False)
         md += ["", "## Watch list and research (not scored, not usable in a portfolio)", ""]
+        md += [f"Correlations on fewer than {SOLID_MONTHS} months are only indicative.", ""]
         md += [_table(rep.watch, list(rep.watch.columns))]
     for title, rows in (
         ("Failed checks", fails),

@@ -39,7 +39,7 @@ All start with EUR 400,000 and rebalance quarterly. Periods: 2015 onward (primar
 ## Assumptions
 1. Fractional units; trades under EUR 500 are skipped; settlement on the trade day.
 2. Funds that pay out are treated as reinvesting (none of the funds in P0, R1 and R2 pays out).
-3. Today's spreads for the whole history. No interest on uninvested cash, which stays below EUR 500.
+3. Today's spreads for the whole history. The report repeats the 2005 runs with spreads 5 and 10 times wider in every year; even then the return falls by 0.04% a year or less. No interest on uninvested cash, which stays below EUR 500.
 4. Volatility, Sharpe and Sortino use complete monthly returns, because the blocks' prices are struck at different hours. Cash is EONIA, then EUR STR.
 5. Real values use the last published euro-area HICP.
 6. The proxies' yearly adjustment was fitted on the funds' first years, so it uses later information.

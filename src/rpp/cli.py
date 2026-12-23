@@ -1,15 +1,21 @@
 """Command-line entry point: ``rpp init|recover|runs|snapshot|restore|ingest|bundles|gate53|
-universe-report|backtest``."""
+universe-report|backtest|study``."""
 
 from __future__ import annotations
 
 import argparse
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from rpp.config.models import Workspace
 from rpp.storage.snapshot import create_snapshot, restore_snapshot
 from rpp.storage.workspace import init_workspace, open_reader, open_writer
+
+if TYPE_CHECKING:
+    from rpp.backtest.report import Inputs
+    from rpp.storage.runs import StagedRun
 
 # The repository folder when rpp runs from a checkout (``uv sync`` installs it editable).
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -63,6 +69,15 @@ def main(argv: list[str] | None = None) -> int:
         help="folder with universe/etf-blocks.yaml, tax/greece.yaml and costs/ibkr.yaml",
     )
     p.add_argument("--capital", type=float, help="EUR invested (default: the mandate's 400,000)")
+    p = sub.add_parser("study", help="step 5.7 comparison of a study file, saved as a run")
+    p.add_argument("root", type=Path, help="workspace with an ingested universe bundle")
+    p.add_argument(
+        "--study",
+        type=Path,
+        default=REPO_ROOT / "config" / "research" / "step-5.7a.yaml",
+        help="study file (default: config/research/step-5.7a.yaml of this repository)",
+    )
+    p.add_argument("--config", type=Path, default=REPO_ROOT / "config", help="as for backtest")
     args = parser.parse_args(argv)
 
     if args.cmd == "init":
@@ -140,68 +155,118 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if rep.passed else 1
     elif args.cmd == "backtest":
         return _backtest(args)
+    elif args.cmd == "study":
+        return _study(args)
     return 0
 
 
-def _backtest(args: argparse.Namespace) -> int:
-    from rpp.backtest.report import Inputs, build_backtest, load_plan, write_backtest
-    from rpp.config.models import Mandate
-    from rpp.costs.ibkr import CostSchedule
-    from rpp.data.pit.access import load_table
-    from rpp.repro import environment_manifest
-    from rpp.storage.hashing import sha256_file
-    from rpp.tax.model import load_tax_config
-    from rpp.universe.etf.registry import load_blocks
-    from rpp.universe.etf.report import build_report, load_universe_data
-
+def _config_files(folder: Path, **first: Path) -> dict[str, Path] | None:
     files = {
-        "portfolios": args.portfolios,
-        "blocks": args.config / "universe" / "etf-blocks.yaml",
-        "tax": args.config / "tax" / "greece.yaml",
-        "costs": args.config / "costs" / "ibkr.yaml",
+        **first,
+        "blocks": folder / "universe" / "etf-blocks.yaml",
+        "tax": folder / "tax" / "greece.yaml",
+        "costs": folder / "costs" / "ibkr.yaml",
     }
     for name, f in files.items():
         if not f.is_file():
             print(f"{name} file not found: {f}", file=sys.stderr)
-            return 2
-    ws = Workspace(root=args.root.resolve())
+            return None
+    return files
+
+
+def _inputs(
+    ws: Workspace, files: dict[str, Path], used: set[str], capital: float | None
+) -> Inputs | None:
+    """Everything a backtest of the blocks ``used`` needs, up to the last EURUSD price."""
+    from rpp.backtest.report import Inputs
+    from rpp.config.models import Mandate
+    from rpp.costs.ibkr import CostSchedule
+    from rpp.data.pit.access import load_table
+    from rpp.tax.model import load_tax_config
+    from rpp.universe.etf.registry import load_blocks
+    from rpp.universe.etf.report import build_report, load_universe_data
+
     data = load_universe_data(ws)
     fx = data.series("EURUSD Curncy", "px_last")
     if fx.empty:
         print("no EURUSD prices in the workspace", file=sys.stderr)
-        return 2
+        return None
     end = fx.index.max()
-    plan = load_plan(files["portfolios"])
-    used = {b for p in plan.portfolios for b in p.weights}
     blocks = [b for b in load_blocks(files["blocks"]) if b.id in used]
     tax = load_tax_config(files["tax"])
     universe = build_report(blocks, data, end, tax)
-    capital = args.capital or Mandate().initial_capital_eur
-    inputs = Inputs(
+    return Inputs(
         data, blocks, universe.histories, universe.scores, tax,
-        CostSchedule.from_yaml(files["costs"]), capital, end.date(), load_table(ws, "splits"),
+        CostSchedule.from_yaml(files["costs"]), capital or Mandate().initial_capital_eur,
+        end.date(), load_table(ws, "splits"),
     )  # fmt: skip
-    rep = build_backtest(plan, inputs)
+
+
+def _publish(
+    ws: Workspace, kind: str, files: dict[str, Path], x: Inputs,
+    write: Callable[[StagedRun, str], str], **extra: Any,
+) -> str:  # fmt: skip
+    """Save the report with its settings as one immutable run; returns the text to print."""
+    from rpp.repro import environment_manifest
+    from rpp.storage.hashing import sha256_file
+
     with open_reader(ws) as reader:
         ingests = [r.run_id for r in reader.completed_runs("ingest")]
     store, _, _ = open_writer(ws)
-    with store, store.begin("backtest") as run:
+    with store, store.begin(kind) as run:
         for name, f in files.items():
             run.write_bytes(f"config/{name}.yaml", f.read_bytes())
-        md = write_backtest(rep, plan, run, f"data to {end.date()}, runs {', '.join(ingests)}")
+        md = write(run, f"data to {x.end}, runs {', '.join(ingests)}")
         folder = run.publish(
             {
                 "ingest_runs": ingests,
-                "data_to": str(end.date()),
-                "capital_eur": capital,
+                "data_to": str(x.end),
+                "capital_eur": x.capital_eur,
                 "config_sha256": {k: sha256_file(f) for k, f in files.items()},
                 "environment": environment_manifest(REPO_ROOT),
-                "checks_passed": rep.passed,
+                **extra,
             }
         )
-    print(md)
-    print(f"saved: {folder}")
+    return f"{md}\nsaved: {folder}"
+
+
+def _backtest(args: argparse.Namespace) -> int:
+    from rpp.backtest.report import build_backtest, load_plan, write_backtest
+
+    files = _config_files(args.config, portfolios=args.portfolios)
+    if files is None:
+        return 2
+    ws = Workspace(root=args.root.resolve())
+    plan = load_plan(files["portfolios"])
+    x = _inputs(ws, files, {b for p in plan.portfolios for b in p.weights}, args.capital)
+    if x is None:
+        return 2
+    rep = build_backtest(plan, x)
+    print(_publish(ws, "backtest", files, x, lambda run, src: write_backtest(rep, plan, run, src),
+                   checks_passed=rep.passed))  # fmt: skip
     return 0 if rep.passed else 1
+
+
+def _study(args: argparse.Namespace) -> int:
+    from rpp.research.study import load_study, run_study, write_study
+    from rpp.storage.hashing import sha256_file
+
+    files = _config_files(args.config, study=args.study)
+    if files is None:
+        return 2
+    ws = Workspace(root=args.root.resolve())
+    study = load_study(files["study"])
+    x = _inputs(ws, files, study.blocks, None)
+    if x is None:
+        return 2
+    # A trial is the same trial only on the same data, blocks, tax rules and costs.
+    with open_reader(ws) as reader:
+        data = [r.run_id for r in reader.completed_runs("ingest")]
+    context = "|".join([*data, *(sha256_file(f) for k, f in files.items() if k != "study")])
+    rep = run_study(study, x, context, lambda m: print(m, file=sys.stderr))
+    print(_publish(ws, "study", files, x, lambda run, src: write_study(rep, run, src),
+                   trials=len(rep.tables["trials"])))  # fmt: skip
+    return 0
 
 
 if __name__ == "__main__":
