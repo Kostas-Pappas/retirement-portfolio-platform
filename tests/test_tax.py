@@ -255,6 +255,32 @@ def test_losses_outside_the_eu_and_exempt_losses_do_not_count() -> None:
     assert base.liability() == pytest.approx(15.0)
 
 
+def test_eu_losses_are_set_off_against_gains_outside_the_eu() -> None:
+    same_year = _book()
+    same_year.record_gain(_d("2025-02-03"), "ETF", -1_000.0)
+    same_year.record_gain(_d("2025-03-03"), "USFUND", 1_000.0)
+    assert same_year.liability() == 0.0
+    assert same_year.latent({"USFUND": 200.0}) == pytest.approx(30.0)
+    carried = _book()
+    carried.record_gain(_d("2025-02-03"), "ETF", -1_000.0)
+    carried.record_gain(_d("2026-02-03"), "USFUND", -400.0)  # not recognised: hides no gain
+    carried.record_gain(_d("2026-03-03"), "USFUND", 1_500.0)
+    assert carried.liability() == pytest.approx(75.0)  # 15% of 1,500 less the 1,000 of 2025
+    art5b = _book(S.ART5B)
+    art5b.record_gain(_d("2025-02-03"), "ETF", -1_000.0)
+    art5b.record_gain(_d("2025-03-03"), "STOCK", 1_600.0)  # a US share
+    assert art5b.liability() == pytest.approx(42.0)  # 7% of 600
+
+
+def test_a_tax_bill_without_enough_cash_stops_the_run() -> None:
+    spent = [*ORDERS, Trade(_d("2025-10-02"), "ETF", 602, 130.0)]  # leaves EUR 340 of 78,600
+    with pytest.raises(ValueError, match="2026-07-31: negative EUR cash -160"):
+        run_tax_scenarios(
+            INSTRUMENTS, PROFILES, CFG, ZERO, _market(), spent,
+            _d("2025-01-02"), _d("2026-12-31"), [S.UCITS_DENIED],
+        )  # fmt: skip
+
+
 def test_withholding_is_credited_only_up_to_the_greek_tax() -> None:
     b = _book(S.BASE)
     assert b.record_distribution(_d("2025-02-03"), "STOCK", 100.0, 30.0) == 0.0  # 30 lost, not 5

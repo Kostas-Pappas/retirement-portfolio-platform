@@ -4,8 +4,9 @@
   exceeds the Greek tax on the same payment (art. 9), so excess withholding is a lasting cost.
 * Gains: per calendar year and per rate, gains less recognised losses, less losses carried forward
   (oldest first, for ``carry_forward_years``). With ``losses_eu_eea_only`` a loss on an instrument
-  from outside the EU/EEA is not recognised at all. Gains and losses at a 0% rate are ignored: an
-  exempt loss is not deductible.
+  from outside the EU/EEA is not recognised at all; a gain on one is set off against recognised
+  losses like any other gain at the same rate (CONFIRM). Gains and losses at a 0% rate are
+  ignored: an exempt loss is not deductible.
 * The year's tax is owed from the moment it arises, so it lowers NAV at once, and is paid on the
   last weekday of ``payment_month`` of the next year (the first ledger day on or after it).
 
@@ -39,7 +40,6 @@ class Assessment:
 
 @dataclass
 class _Year:
-    gains: dict[float, float] = field(default_factory=dict)  # rate -> gains outside the loss pool
     pool: dict[float, float] = field(default_factory=dict)  # rate -> gains net of recognised losses
     dist: float = 0.0
     wht: float = 0.0
@@ -90,11 +90,8 @@ class TaxBook:
     def _add_gain(self, y: _Year, instrument: str, gain: float) -> float:
         p = self.profiles[instrument]
         rate = self.scenario.rules[p.tax_class].gains
-        if rate > 0:
-            if p.eu_eea or not self.scenario.losses_eu_eea_only:
-                y.pool[rate] = y.pool.get(rate, 0.0) + gain
-            elif gain > 0:
-                y.gains[rate] = y.gains.get(rate, 0.0) + gain
+        if rate > 0 and (gain > 0 or p.eu_eea or not self.scenario.losses_eu_eea_only):
+            y.pool[rate] = y.pool.get(rate, 0.0) + gain
         return rate
 
     def record_distribution(
@@ -117,7 +114,7 @@ class TaxBook:
     ) -> tuple[Assessment, dict[float, list[tuple[int, float]]]]:
         carry: dict[float, list[tuple[int, float]]] = {}
         net = tax = 0.0
-        for rate in sorted({*y.gains, *y.pool, *self._carry}):
+        for rate in sorted({*y.pool, *self._carry}):
             pool = y.pool.get(rate, 0.0)
             left = []
             for loss_year, amount in self._carry.get(rate, []):
@@ -131,7 +128,7 @@ class TaxBook:
                 left.append((year, -pool))
             if left:
                 carry[rate] = left
-            base = max(pool, 0.0) + y.gains.get(rate, 0.0)
+            base = max(pool, 0.0)
             net += base
             tax += rate * base
         # A loss of ``year`` is usable up to year + carry_forward_years; older ones are gone.
@@ -156,10 +153,7 @@ class TaxBook:
         """Extra Greek tax if every position were sold now with these gains (EUR, signed)."""
         if self._year is None:
             return 0.0
-        y = _Year(
-            dict(self._cur.gains), dict(self._cur.pool),
-            self._cur.dist, self._cur.wht, self._cur.dist_tax,
-        )  # fmt: skip
+        y = _Year(dict(self._cur.pool), self._cur.dist, self._cur.wht, self._cur.dist_tax)
         for sid, g in gains_eur.items():
             self._add_gain(y, sid, g)
         now = self._assess(self._year, self._cur)[0].tax_eur

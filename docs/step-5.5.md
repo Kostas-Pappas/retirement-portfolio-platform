@@ -17,11 +17,11 @@
 |---|---|---|---|---|
 | `TAX-BASE` | 0% / 0% | 15% | 0% / 5% less tax withheld | end of July, next year |
 | `TAX-UCITS-DENIED` | 15% / 5% | 15% | as base | end of July, next year |
-| `TAX-ART5B` | 7% / 7% | 7% | 7% / 7% less tax withheld (Greek shares as base) | end of December, next year |
+| `TAX-ART5B` | 7% / 7% | 7% | 7% / 7% less tax withheld (Greek shares as base) | end of December, next year (item 21) |
 | `TAX-CUSTOM` (default) | as base until edited | | | |
 
 - Greek tax on a dividend is the rate less what was withheld at source, never below zero: excess withholding is lost.
-- Losses count per year and per rate, only on EU/EEA instruments, and carry forward five years. Exempt losses are ignored.
+- Losses count per year and per rate, only on EU/EEA instruments, and carry forward five years. Exempt losses are ignored. A recognised loss is set off against every gain at the same rate, also on non-EU instruments (CONFIRM with the adviser, item 20).
 - NAV falls when tax arises, not when it is paid. `latent_tax_eur` shows the further tax if everything were sold.
 - A tax bill is paid from EUR cash. If the orders leave too little, the run stops; selling to raise it belongs to step 5.6.
 
@@ -34,7 +34,7 @@
 1. Gold ETC gains at 15% in the base case: the cautious reading (checklist item 14).
 2. The year's tax is paid once, at the end of the payment month of the next year.
 3. Dividends and gains convert at the EURUSD of the payment or trade date.
-4. No reclaim of foreign withholding is assumed. Country rates other than the US and Greece are mostly CONFIRM; they matter once shares are chosen (step 5.8).
+4. No reclaim of foreign withholding is assumed, and no treaty rate for the smaller markets (Brazil, Saudi Arabia, Mexico and others). Country rates other than the US and Greece are mostly CONFIRM; they matter once shares are chosen (step 5.8).
 5. Fees are rounded to the cent. The US exchange fee stays at $0.003 per share. Xetra's exchange and clearing fees are used for the other EUR venues.
 6. Today's median bid-ask spread is used for the whole history, so early and crisis costs are understated (`SpreadModel.multiplier` is the sensitivity). Half is paid on each side.
 7. Interest on uninvested IBKR cash is not modelled, nor its 15% tax.

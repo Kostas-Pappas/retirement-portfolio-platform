@@ -11,6 +11,9 @@
 #              https://aade.gr/sites/default/files/2026-09/a1192_2026.pdf
 #   [irs-t1]   IRS tax treaty table 1, https://www.irs.gov/pub/irs-lbi/tax-treaty-table-1.pdf
 #   [swissb]   Swiss Bankers Association, US treaty rates at 30 June 2025 (Greece: dividends 30%)
+#   [pwc-wht]  PwC quick chart, https://taxsummaries.pwc.com/quick-charts/withholding-tax-wht-rates
+#   [spdj]     S&P Dow Jones Indices, withholding rates used in net indices (24 April 2024),
+#              https://spglobal.com/spdji/es/documents/additional-material/withholding-tax-index-values.pdf
 #   [kpmg-ie] [kpmg-lu]  KPMG withholding tax studies 2025 (Irish and Luxembourg funds)
 version: greece-2026-12-23
 
@@ -92,3 +95,24 @@ withholding:
   KR: {individual: 0.22, fund_ie: 0.154, fund_lu: 0.154, grade: CONFIRM}
   IN: {individual: 0.20, grade: CONFIRM}
   ZA: {individual: 0.20, grade: CONFIRM}
+  # Smaller markets, needed for the funds' holdings. Domestic rates for non-residents; treaties are
+  # not applied. [pwc-wht] (read 2026-12-23) and [spdj] (April 2024) agree except where noted.
+  BR: {individual: 0.1, grade: CONFIRM}                   # 10% since January 2026, Law 15.270/2025
+  SA: {individual: 0.05, grade: CONFIRM}
+  MX: {individual: 0.1, grade: CONFIRM}
+  AE: {individual: 0.0, grade: CONFIRM}
+  MY: {individual: 0.0, grade: CONFIRM}
+  ID: {individual: 0.2, grade: CONFIRM}
+  PL: {individual: 0.19, grade: CONFIRM}
+  TH: {individual: 0.1, grade: CONFIRM}
+  KW: {individual: 0.0, grade: CONFIRM}                   # [spdj] only
+  QA: {individual: 0.0, grade: CONFIRM}
+  TR: {individual: 0.15, grade: CONFIRM}
+  CL: {individual: 0.35, grade: CONFIRM}                  # before credits
+  PH: {individual: 0.25, grade: CONFIRM}
+  HU: {individual: 0.0, grade: CONFIRM}                   # companies; individuals differ
+  CO: {individual: 0.2, grade: CONFIRM}
+  CZ: {individual: 0.15, grade: CONFIRM}                  # 35% without a treaty
+  EG: {individual: 0.1, grade: CONFIRM}                   # 5% if listed in Egypt
+  IL: {individual: 0.25, grade: CONFIRM}
+  NZ: {individual: 0.3, grade: CONFIRM}
