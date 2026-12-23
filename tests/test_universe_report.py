@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 
 from rpp.universe.etf.build import BlockHistory, UniverseData, proxy_fit
-from rpp.universe.etf.registry import Block, Candidate, Layer
+from rpp.universe.etf.registry import Block, Candidate, Extra, Layer
 from rpp.universe.etf.report import (
     build_report,
     gate_checks,
@@ -17,6 +17,7 @@ from rpp.universe.etf.report import (
     suspect_days,
     write_report,
 )
+from rpp.universe.etf.watch import monthly_returns, watch_table
 
 DAYS = pd.bdate_range("2005-01-03", "2025-12-31")
 
@@ -149,3 +150,48 @@ def test_a_chosen_implementation_fund_outranks_the_score() -> None:
     assert set(h.series["layer"]) == {"index"}
     rep = build_report(BLOCKS, _data(), pd.Timestamp("2025-12-31"))
     assert rep.histories["EQ"].listing == "EUNL GY Equity"
+
+
+def test_watch_table_hedges_usd_research_and_shows_when_a_fund_has_enough_history() -> None:
+    months = pd.date_range("2022-12-31", "2025-12-31", freq="ME")
+    days = pd.date_range("2022-12-31", "2025-12-31", freq="D")
+    n = np.arange(len(months))
+    clo = 100 * 1.004**n  # +0.4% a month
+    loans = 50 * np.cumprod(np.where(n % 2, 1.02, 0.99))
+    young = months[months >= "2024-06-30"]
+    prices = pd.concat(
+        [
+            _px("OLD GY Equity", "fund_net_asset_val", clo, "EUR", months),
+            _px("NEW GY Equity", "fund_net_asset_val", clo[-len(young):], "EUR", young),
+            _px("LOAN Index", "px_last", loans, "USD", months),
+            _px("ESTRON Index", "px_last", np.full(len(days), 2.0), "EUR", days),
+            _px("FEDL01 Index", "px_last", np.full(len(days), 5.0), "USD", days),
+        ]
+    )  # fmt: skip
+    ref = pd.DataFrame(
+        [("OLD GY Equity", "fund_expense_ratio", "0.25")], columns=["id", "field", "value"]
+    )
+    data = UniverseData(prices, ref, pd.DataFrame(), pd.DataFrame())
+    extras = [
+        Extra("OLD GY Equity", "watch", "clo", "etf_listing", isin="IE000Y2JPPS4"),
+        Extra("NEW GY Equity", "watch", "clo", "etf_listing", isin="LU2941599081"),
+        Extra("LOAN Index", "research", "loans", "index"),
+        Extra("NONE US Equity", "research", "loans", "etf_listing"),
+    ]
+    block = pd.Series(loans, index=months)
+    t = watch_table(extras, data, {"FI_EUR_GOVT": block}, months[-1]).set_index("id")
+    assert t.loc["OLD GY Equity", "cagr"] == pytest.approx(1.004**12 - 1)
+    assert t.loc["OLD GY Equity", "ter"] == pytest.approx(0.0025)
+    assert t.loc["OLD GY Equity", "status"] == "enough history: review for a block"
+    assert t.loc["NEW GY Equity", "status"] == "under 3 years"
+    # Hedged to EUR: about 3 points a year of rate difference comes off the USD return.
+    usd = (loans[-1] / loans[0]) ** (1 / 3) - 1
+    assert (1 + t.loc["LOAN Index", "cagr"]) / (1 + usd) == pytest.approx(1.0205 / 1.052, abs=5e-4)
+    assert t.loc["LOAN Index", "corr_FI_EUR_GOVT"] == pytest.approx(1.0, abs=1e-3)
+    assert t.loc["LOAN Index", "status"] == "research only"
+    assert t.loc["NONE US Equity", "basis"].startswith("no data")
+
+
+def test_an_unfinished_month_is_left_out() -> None:
+    s = pd.Series([100.0, 101.0, 90.0], pd.to_datetime(["2025-10-31", "2025-11-28", "2025-12-22"]))
+    assert list(monthly_returns(s, pd.Timestamp("2025-12-22")).index.astype(str)) == ["2025-11"]

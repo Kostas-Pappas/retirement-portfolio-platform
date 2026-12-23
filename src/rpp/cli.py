@@ -112,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
         import pandas as pd
 
         from rpp.tax.model import load_tax_config
-        from rpp.universe.etf.registry import load_blocks
+        from rpp.universe.etf.registry import load_blocks, load_extras
         from rpp.universe.etf.report import build_report, load_universe_data, write_report
 
         blocks_path = args.blocks or REPO_ROOT / "config" / "universe" / "etf-blocks.yaml"
@@ -133,7 +133,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print("no EURUSD prices in the workspace: pass --as-of", file=sys.stderr)
             return 2
-        rep = build_report(load_blocks(blocks_path), data, day, load_tax_config(tax_path))
+        blocks, extras = load_blocks(blocks_path), load_extras(blocks_path)
+        rep = build_report(blocks, data, day, load_tax_config(tax_path), extras)
         path = write_report(rep, args.out.resolve(), day, f"workspace {root}")
         print(path.read_text(encoding="utf-8"))
         return 0 if rep.passed else 1

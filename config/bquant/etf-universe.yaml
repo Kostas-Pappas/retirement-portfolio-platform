@@ -3,7 +3,8 @@
 # cash (D5-02), HICP (D5-01), the US rate for the hedge carry (D5-10) and year-end fund holdings
 # for the overlap analysis.
 # Long daily ranges are split into 10-year windows and 10-id batches (BQL size limit, 2026-12-21).
-# US ETF proxies are optional (required: false): a gap there only warns.
+# US ETF proxies are optional (required: false): a gap there only warns. So are the watch list
+# (EUR AAA CLO funds) and the research series (US loans), which no portfolio uses (D5-16).
 name: etf-universe
 start: '1999-12-01'
 end: null
@@ -254,6 +255,20 @@ securities:
   block: FI_EUR_IG_CORP
   layer: ucits
   expected_isin: IE00B3F81R35
+- id: LUACTREH Index
+  role: index
+  block: FI_USD_IG_CORP_EURH
+  layer: index
+- id: VDCE GY Equity
+  role: etf_listing
+  block: FI_USD_IG_CORP_EURH
+  layer: ucits
+  expected_isin: IE00BGYWFL94
+- id: H09913EU Index
+  role: index
+  block: FI_USD_IG_CORP_EURH
+  layer: fund_benchmark
+  required: false
 - id: LEGATREH Index
   role: index
   block: FI_GLOBAL_AGG_EURH
@@ -324,6 +339,55 @@ securities:
   block: RA_GLOBAL_REITS
   layer: fund_benchmark
   required: false
+- id: CLOA GY Equity
+  role: etf_listing
+  block: eur_aaa_clo
+  layer: watch
+  required: false
+  expected_isin: IE000Y2JPPS4
+- id: JCL0 GY Equity
+  role: etf_listing
+  block: eur_aaa_clo
+  layer: watch
+  required: false
+  expected_isin: LU2941599081
+- id: EAAA GY Equity
+  role: etf_listing
+  block: eur_aaa_clo
+  layer: watch
+  required: false
+  expected_isin: LU2825556892
+- id: PCL0 GY Equity
+  role: etf_listing
+  block: eur_aaa_clo
+  layer: watch
+  required: false
+  expected_isin: IE000JTHNWF0
+- id: SPBDAL Index
+  role: index
+  block: us_loans
+  layer: research
+  required: false
+- id: SPBDLL Index
+  role: index
+  block: us_loans
+  layer: research
+  required: false
+- id: BKLN US Equity
+  role: etf_listing
+  block: us_loans
+  layer: research
+  required: false
+- id: SRLN US Equity
+  role: etf_listing
+  block: us_loans
+  layer: research
+  required: false
+- id: JAAA US Equity
+  role: etf_listing
+  block: us_aaa_clo
+  layer: research
+  required: false
 cash_rate:
   day_count: ACT/360
   base:
@@ -355,6 +419,7 @@ holdings:
   - DBXP GY Equity
   - IBCI NA Equity
   - EUN5 GY Equity
+  - VDCE GY Equity
   - EUNA GY Equity
   - SXRM GY Equity
   - IBB1 GY Equity

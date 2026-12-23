@@ -13,7 +13,7 @@ from typing import Any
 
 import yaml
 
-from rpp.universe.etf.registry import Block
+from rpp.universe.etf.registry import Block, Extra
 
 # Not in any block, but needed by every universe bundle (same entries as test-universe.yaml).
 COMMON_SECURITIES: tuple[dict[str, Any], ...] = (
@@ -76,6 +76,7 @@ def universe_spec(
     start: date,
     holdings_dates: list[str],
     end: date | None = None,
+    extras: list[Extra] | None = None,
 ) -> dict[str, Any]:
     """The download spec as a mapping (``DownloadSpec.from_yaml_text`` validates it)."""
     secs: list[dict[str, Any]] = []
@@ -115,6 +116,9 @@ def universe_spec(
             if c.benchmark:
                 add({"id": c.benchmark, "role": "index", "block": b.id, "layer": "fund_benchmark",
                      "required": False}, b.id)  # fmt: skip
+    for x in extras or []:  # never required: a gap there only warns
+        add({"id": x.id, "role": x.role, "block": x.group, "layer": x.kind, "required": False,
+             **({"expected_isin": x.isin} if x.isin else {})}, x.kind)  # fmt: skip
     spec: dict[str, Any] = {
         "name": name,
         "start": start.isoformat(),
