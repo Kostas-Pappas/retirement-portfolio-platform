@@ -433,9 +433,11 @@ def block_history(
             exposure[name] = exposure_stats(proxy, fund, t)
     basis = None
     if index_id and block.index and index_id != block.index.id:
-        policy = data.series(block.index.id, "px_last")
+        policy, _ = _block_index(block, data, cash_rate, [])
         if len(policy) and "index" in levels:
-            basis = proxy_fit(levels["index"], policy, years=99.0)
+            # Both in EUR, from the fund benchmark's own first day.
+            own_start = data.series(index_id, "px_last").index.min()
+            basis = proxy_fit(levels["index"][levels["index"].index >= own_start], policy, 99.0)
             notes.append(
                 f"index layer = fund benchmark {index_id}; basis vs block index {block.index.id}: "
                 f"weekly corr {basis[0]:.3f}, TE {basis[1]:.2%}/y"
@@ -459,8 +461,37 @@ def _index_layer(
         if len(own):
             conv = data.in_eur(own, data.currency(cand.benchmark, "px_last") or "EUR")
             if conv is not None and len(conv):
-                return conv, cand.benchmark
+                return _with_block_index_before(conv, block, data, cash_rate, notes), cand.benchmark
         notes.append(f"fund benchmark {cand.benchmark} has no data: block index used")
+    return _block_index(block, data, cash_rate, notes)
+
+
+def _with_block_index_before(
+    own: pd.Series,
+    block: Block,
+    data: UniverseData,
+    cash_rate: dict[str, Any] | None,
+    notes: list[str],
+) -> pd.Series:
+    """The fund's own benchmark, with the block index's returns before the benchmark's first
+    day (decision D5-09: TENGDNU starts 2006-07-31, the REIT block index in 2005)."""
+    policy, _ = _block_index(block, data, cash_rate, [])
+    own = own.dropna()
+    early = policy[policy.index <= own.index[0]].dropna()
+    if len(early) < 2 or early.index[-1] != own.index[0]:
+        return own
+    notes.append(f"index layer: block index {block.index.id if block.index else ''} before "
+                 f"{own.index[0].date()}, when the fund benchmark starts")  # fmt: skip
+    scaled = early / early.iloc[-1] * own.iloc[0]
+    return pd.concat([scaled.iloc[:-1], own])
+
+
+def _block_index(
+    block: Block,
+    data: UniverseData,
+    cash_rate: dict[str, Any] | None,
+    notes: list[str],
+) -> tuple[pd.Series, str | None]:
     if not block.index:
         return pd.Series(dtype=float), None
     if block.index.id in RATE_INDICES:

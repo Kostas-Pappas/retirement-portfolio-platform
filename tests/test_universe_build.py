@@ -287,6 +287,22 @@ def test_qualify_from_refuses_flagged_or_short_windows() -> None:
     assert qualify_from(noisy, ref, 0.10)[0] is not None
 
 
+def test_block_index_covers_the_time_before_the_fund_benchmark_starts() -> None:
+    """D5-09 (TENGDNU from 2006-07-31): block index returns before, the benchmark after."""
+    base = _nav_first_data()
+    p = base.prices
+    late = p[~((p["id"] == "OWN Index") & (p["value_date"] < pd.Timestamp("2006-07-31")))]
+    data = UniverseData(late, pd.DataFrame(), base.dividends, pd.DataFrame())
+    h = block_history(NAV_BLOCK, data, pd.Timestamp("2014-12-31"))
+    assert h.series.index[0] == pd.Timestamp("2005-01-03")
+    assert any("block index BLK Index before 2006-07-31" in n for n in h.notes)
+    blk = data.series("BLK Index", "px_last")
+    ix = h.series[(h.series["layer"] == "index") & (h.series.index <= "2006-07-31")]["ret"]
+    expect = blk.pct_change().reindex(ix.index)
+    assert np.allclose(ix.dropna(), expect.reindex(ix.dropna().index))
+    assert h.basis is not None and h.basis[0] > 0.95  # measured from 2006-07-31 only
+
+
 def test_a_bad_nav_print_delays_qualification_unless_cleared() -> None:
     """Review M1 (SXRM 2010): a +8% NAV print undone the next day, absent from the proxy."""
     days = pd.bdate_range("2009-01-01", "2012-12-31")
