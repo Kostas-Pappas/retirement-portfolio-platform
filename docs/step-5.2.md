@@ -84,7 +84,7 @@ Rates and macro series are excluded from the gap, stale and jump checks. **Not i
 - Which pandas / pyarrow / PyYAML versions BQuant has (the notebook checks and stops without installing anything).
 
 ## Dependencies added
-`pandas>=2.2,<3.1`, `pyarrow>=14,<26`, `duckdb>=1.0`. The upper bounds exist because pandas 3.1 and pyarrow 26 require numpy 2 (A3-13 floor is numpy 1.26). The suite and mypy pass on the locked set and on the lowest versions (Python 3.11, numpy 1.26.4, pandas 2.2.3, pyarrow 14.0.2, duckdb 1.0.0); the two numpy-1.26 CI jobs now install exactly those floors.
+`pandas>=2.2,<3.1`, `pyarrow>=14,<26`, `duckdb>=1.0`. The upper bounds exist because pandas 3.1 and pyarrow 26 require numpy 2 (A3-13 floor is numpy 1.26). The suite and mypy pass on the locked set and on the lowest versions (Python 3.11, numpy 1.26.4, pandas 2.2.3, pyarrow 14.0.2, duckdb 1.0.0); the two numpy-1.26 CI jobs now install exactly those floors. Since step 5.7b the lowest pyarrow on Windows is 19.0.1: older ones bring an old C++ runtime that crashes the optimiser library OSQP.
 
 ## Known gaps (later steps)
 - Static attributes (ISIN, TER, UCITS flag) are only known from the download time, so a strict 2015 backtest cannot see them. Step 5.3/5.4 needs a documented route for static attributes.
