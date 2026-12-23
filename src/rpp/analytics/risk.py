@@ -15,6 +15,7 @@ from statistics import NormalDist
 
 import numpy as np
 import pandas as pd
+from numpy.typing import NDArray
 
 from rpp.analytics.performance import cagr, drawdowns, years
 
@@ -57,7 +58,7 @@ def calmar(returns: pd.Series) -> float:
     return float(cagr(returns) / -dd[0].depth) if dd else float("nan")
 
 
-def _cf_z(z: np.ndarray | float, skew: float, kurt: float) -> np.ndarray:
+def _cf_z(z: NDArray[np.float64] | float, skew: float, kurt: float) -> NDArray[np.float64]:
     z = np.asarray(z, dtype=float)
     return np.asarray(
         z + (z**2 - 1) * skew / 6 + (z**3 - 3 * z) * kurt / 24 - (2 * z**3 - 5 * z) * skew**2 / 36
