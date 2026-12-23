@@ -1,0 +1,72 @@
+# Step 5.7, part 3b: a volatility target on P0, and currency hedging (E1 overlays; H3 and C-05).
+#
+# WRITTEN BEFORE THE RESULTS (M2-08). Known when this file was written: all results of steps 5.6 to
+# 5.7b, and that US overnight rates were above euro ones in most years from 2015, so hedging the
+# dollar cost money then. None of the runs below had been made.
+#
+# VOLATILITY TARGET. Holds P0 when P0 is calm and moves part of it to a euro money market fund when it
+# is not: share in P0 = target / estimated volatility, at most 100% (no borrowing). The estimate uses
+# weekly returns of P0's weights up to the week before, recent weeks weighing more (half-life 13
+# weeks, at most 60 months back). It is checked monthly and traded only if a weight is off by more
+# than 3 points.
+# * Main case: target 10% a year, about P0's volatility in step 5.6. The figures 10%, 13 weeks and 3
+#   points are ASSUMPTIONS, not tuned.
+# * The overlay lowers the risk level, and M2-01 says that a method may not win or lose by that. So it
+#   is judged against a STATIC MIX: P0 and money market held at the overlay's own average share, same
+#   months and threshold. This average is known only afterwards; it makes the comparison fair and is
+#   not a strategy. P0 itself is shown as information, without a verdict.
+# * The overlay earns a place only if it passes the M2-07 reading (D5-19 a) against the static mix from
+#   2015 and 2005 does not contradict it. If instead it has less volatility than the static mix beyond
+#   the noise and a smaller worst fall in both periods, it goes on the shortlist for step 5.10.
+#
+# CURRENCY HEDGING (H3: does hedging US shares to EUR help a euro investor?). C-05: no policy yet.
+# * P0 with 50% or 100% of the US dollar part of its MSCI World holding hedged. The dollar part is the
+#   weight of US-listed shares in the fund (EUNL) at the last year-end known at the time; before the
+#   first snapshot (known from 2016-01-30) it is 50%, an ASSUMPTION. Dollars held in the
+#   emerging-market fund are not hedged.
+# * The hedge is SYNTHETIC: rolled daily at overnight rates (as in decision D5-10). Its cost is an
+#   ASSUMPTION of 0.10% a year of the hedged amount. Sensitivity 0.35%: a hedged MSCI World fund costs
+#   0.55% a year (IE00B441G979) and the unhedged one 0.20%; a hedged S&P 500 fund costs 0.20%
+#   (IE00B3ZW0K18). Fund costs read on justetf.com, 2026-12-23.
+# * P0 with its US Treasuries unhedged (Phase 2 §2.2: they may cushion a crisis better).
+# * Each is judged against P0: a pass replaces P0's policy (unhedged shares, hedged Treasuries); less
+#   volatility beyond the noise and a smaller worst fall in both periods puts it on the shortlist for
+#   step 5.10; otherwise P0's policy stays.
+# * Shown as well: return in the crises, and in months when world shares fell most.
+#
+# Sensitivities are shown, never ranked or chosen. This is a preview: the binding test is step 5.10.
+id: step-5.7c-overlays
+control: {EQ_GLOBAL: 0.64, EQ_EMERGING: 0.08, FI_EUR_GOVT: 0.20, FI_UST_EURH: 0.08}    # P0
+check: quarterly
+min_trade_eur: 500
+hurdle_eur: 20000
+horizon_years: 20
+bootstrap: {draws: 5000, block_months: 12, other_blocks: [6, 24], level: 0.90, seed: 57}
+windows:
+  - {id: primary, label: "2015 onward (primary)", start: 2015-01-01}
+  - {id: extended, label: "2005 onward (robustness, partly proxies)", start: 2005-01-01}
+
+volatility_target:
+  cash: FI_EUR_MONEY_MARKET
+  months: 60
+  min_months: 36
+  check: monthly
+  threshold_abs: 0.03
+  cases:                        # the first is the main case, the others are sensitivities
+    - {id: "10%", target: 0.10, half_life_weeks: 13}
+    - {id: "8%", target: 0.08, half_life_weeks: 13}
+    - {id: "12%", target: 0.12, half_life_weeks: 13}
+    - {id: "10%, slower estimate", target: 0.10, half_life_weeks: 26}
+
+hedging:
+  block: EQ_GLOBAL
+  fund: "EUNL GY Equity"
+  dollar_share_before: 0.50
+  cases:                        # judged
+    - {id: "US shares 50% hedged", ratio: 0.5, cost: 0.0010}
+    - {id: "US shares 100% hedged", ratio: 1.0, cost: 0.0010}
+    - {id: "US Treasuries unhedged", swap: {FI_UST_EURH: FI_UST_UNHEDGED}}
+  sensitivities:                # shown only
+    - {id: "US shares 100% hedged, dearer fund", ratio: 1.0, cost: 0.0035}
+    - {id: "US shares 100% hedged, Treasuries unhedged", ratio: 1.0, cost: 0.0010,
+       swap: {FI_UST_EURH: FI_UST_UNHEDGED}}
