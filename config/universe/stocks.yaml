@@ -8,3 +8,6 @@ adv_months: 3                    # full months before the list date
 # No single stocks from emerging markets (D-03): Hong Kong's index also holds Chinese companies.
 exclude_countries:
   HSI Index: [CN, MO]
+# Shares whose prices end during a collapse count as worthless (see returns.py), except these:
+paid_after_collapse:
+- 2942331Q UN Equity   # Bear Stearns: JPMorgan paid USD 10 a share (last price about USD 9)

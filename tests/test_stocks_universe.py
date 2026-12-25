@@ -86,6 +86,13 @@ def test_windows_are_chained_on_the_last_common_day() -> None:
     assert np.allclose(out["tr"], [10, 11, 12, 13.2]) and not issues
 
 
+def test_a_window_ending_in_mid_week_leaves_no_second_value() -> None:
+    a = _series("A", "0", ["2020-01-10", "2020-01-14"], [10.0, 10.5])  # ends on a Tuesday
+    b = _series("A", "1", ["2020-01-10", "2020-01-17"], [50.0, 60.0])
+    out, _ = chain_windows(pd.concat([a, b]), pd.concat([a, b]))
+    assert list(out["date"].dt.day) == [10, 17] and np.allclose(out["tr"], [10, 12])
+
+
 def test_suspended_share_is_linked_by_price_and_reported() -> None:
     a = _series("A", "0", ["2020-01-03", "2020-01-10"], [10.0, 12.0])
     b = _series("A", "1", ["2020-06-05", "2020-06-12"], [100.0, 110.0])

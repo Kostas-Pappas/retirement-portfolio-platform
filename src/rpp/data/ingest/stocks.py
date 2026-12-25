@@ -4,7 +4,7 @@ Tables, one Parquet file each in a run of kind ``ingest-stocks``:
 
 * ``members``: index, region, list_date, id, weight (only where Bloomberg gives one);
 * ``weekly``: id, date (last trading day of the week), tr (total-return index in the share's own
-  currency, windows chained), px (price, adjusted for splits only);
+  currency, windows chained), px (price, adjusted for splits only) and the currency of the price;
 * ``monthly``: id, month, market_cap_eur, traded_value_eur (average per day), trading_days;
 * ``reference``: one row per company, today's values: name, currency, country, sector, status;
 * ``exits``: id, effective_date of a delisting;
@@ -174,8 +174,10 @@ def _weekly(
         parts.append(t.assign(value=v)[~bad])
     chained, more = chain_windows(parts[0], parts[1])
     issues += more
-    p = parts[1].drop_duplicates(["id", "date"])[["id", "date", "value"]]
-    out = chained.merge(p.rename(columns={"value": "px"}), on=["id", "date"], how="left")
+    p = parts[1].drop_duplicates(["id", "date"])
+    p = p.assign(currency=p["currency"] if "currency" in p.columns else None)
+    p = p[["id", "date", "value", "currency"]].rename(columns={"value": "px"})
+    out = chained.merge(p, on=["id", "date"], how="left")
     return out.sort_values(["id", "date"]).reset_index(drop=True), issues
 
 
@@ -219,7 +221,10 @@ def chain_windows(tr: pd.DataFrame, px: pd.DataFrame) -> tuple[pd.DataFrame, lis
             new = d > day[-1]
             day, val = np.concatenate([day, d[new]]), np.concatenate([val, v[new] * factor])
         out.append(pd.DataFrame({"id": sid, "date": day, "tr": val}))
-    return pd.concat(out, ignore_index=True), issues
+    chained = pd.concat(out, ignore_index=True)
+    # A window that ends in mid-week leaves a value that is not that week's last one.
+    week = chained["date"] - pd.to_timedelta(chained["date"].dt.weekday, unit="D")
+    return chained[~chained.assign(week=week).duplicated(["id", "week"], keep="last")], issues
 
 
 def _monthly(cap: pd.DataFrame, traded: pd.DataFrame) -> pd.DataFrame:

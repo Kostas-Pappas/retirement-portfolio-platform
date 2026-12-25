@@ -29,6 +29,7 @@ class StockRules:
     adv_multiple: float
     adv_months: int
     exclude_countries: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    paid_after_collapse: tuple[str, ...] = ()
 
     @property
     def min_traded_value_eur(self) -> float:
@@ -38,7 +39,8 @@ class StockRules:
 def load_stock_rules(path: Path) -> StockRules:
     d: dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8"))
     exclude = {k: tuple(v) for k, v in (d.pop("exclude_countries", None) or {}).items()}
-    rules = StockRules(**d, exclude_countries=exclude)
+    paid = tuple(d.pop("paid_after_collapse", None) or ())
+    rules = StockRules(**d, exclude_countries=exclude, paid_after_collapse=paid)
     if min(rules.min_market_cap_eur, rules.position_eur, rules.adv_multiple) < 0:
         raise ValueError(f"{path}: floors cannot be negative")
     if rules.adv_months < 1:
