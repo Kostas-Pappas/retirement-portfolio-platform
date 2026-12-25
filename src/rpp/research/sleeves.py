@@ -352,6 +352,7 @@ def run_sleeves(
     checks: list[dict[str, Any]] = []
     controls: list[dict[str, Any]] = []
     hurdle: list[dict[str, Any]] = []
+    small_now: list[dict[str, Any]] = []
     every: list[pd.DataFrame] = []
     starts = {}
 
@@ -397,15 +398,23 @@ def run_sleeves(
                     got_ = summarise(study, a, per.control)
                     main.append({**key, "reading": reading, **got_})
                     every.append(a.assign(**key, reading=reading, sleeve=np.arange(len(a))))
+                    off, extra = got_["tracking_error_p50"], got_["sleeve_cost_p50"]
                     if reading == ZERO:
-                        te[how, n] = got_["tracking_error_p50"]
-                        extra = got_["sleeve_cost_p50"]
-                        alpha = sharpe * part * te[how, n] ** 2 / (2 * vol)
-                        hurdle.append({**key, "sharpe": sharpe, "equity_volatility": vol,
-                                       "share_of_equity": part, "tracking_error": te[how, n],
-                                       "alpha_risk": alpha, "alpha_cost": extra,
-                                       "alpha": alpha + extra})  # fmt: skip
+                        te[how, n] = off
+                    alpha = sharpe * part * off**2 / (2 * vol)
+                    hurdle.append({**key, "reading": reading, "quoted": reading == ACTUAL,
+                                   "sharpe": sharpe, "equity_volatility": vol,
+                                   "share_of_equity": part, "tracking_error": off,
+                                   "alpha_risk": alpha, "alpha_cost": extra,
+                                   "alpha": alpha + extra})  # fmt: skip
                 say(f"{win.id}: {n} companies, {how} done")
+        q = np.arange(per.first, len(m.panel.list_week))[:, None, None]
+        under = m.panel.size[q, picks] < rules.min_market_cap_eur
+        for n in study.counts:
+            by_list = [float(u[:, :n].mean()) for u in under]
+            small_now.append({"window": win.id, "companies": n,
+                              "below_size_floor": sum(by_list) / len(by_list),
+                              "below_size_floor_at_worst": max(by_list)})  # fmt: skip
         lo, hi = study.limits["tracking_ratio"]
         small, big = min(study.counts), max(study.counts)
         check(win.id, f"4 tracking error, {small} against {big} companies (equal weights)",
@@ -437,7 +446,7 @@ def run_sleeves(
                              **same_columns})  # fmt: skip
 
     out = {"checks": checks, "controls": controls, "sleeves": main, "hurdle_alpha": hurdle,
-           "sensitivities": other, "largest": top}  # fmt: skip
+           "below_size_floor": small_now, "sensitivities": other, "largest": top}  # fmt: skip
     return SleeveReport(study, starts, m.panel.weeks[-1].date(),
                         {k: pd.DataFrame(v) for k, v in out.items()},
                         pd.concat(every, ignore_index=True))  # fmt: skip
@@ -480,6 +489,10 @@ def _markdown(rep: SleeveReport, source: str) -> str:
         "from weekly ones.",
         "- P0-RM: P0 with another share of bonds, so that its volatility equals the sleeve "
         "portfolio's.",
+        "- Percentages count draws over one past; they are not chances for the future. At zero "
+        "alpha the gap to P0 holds trading costs, the loss from volatility, and what the fund "
+        "earned above the net index.",
+        "- Fractions of shares are assumed; Tokyo's lots of 100 would rule out some companies.",
         f"- **Checks: {'all pass' if rep.passed else 'FAILED, do not use the results'}.**", "",
         table(t["checks"], {"window": "", "check": "", "value": ".4f", "at_least": ".4f",
                             "at_most": ".4f", "result": ""}),
@@ -501,9 +514,15 @@ def _markdown(rep: SleeveReport, source: str) -> str:
                     table(a, {"companies": "", "weights": "", **odds})]  # fmt: skip
         h = t["hurdle_alpha"]
         out += ["", "### Hurdle alpha a year, for intuition only", "",
+                "Quoted: the rows with the tracking error as happened.", "",
                 table(h[h["window"] == w.id],
-                      {"companies": "", "weights": "", "tracking_error": ".1%",
+                      {"companies": "", "weights": "", "reading": "", "tracking_error": ".1%",
                        "alpha_risk": ".2%", "alpha_cost": ".2%", "alpha": ".2%"})]  # fmt: skip
+        f = t["below_size_floor"]
+        out += ["", "### Share of the sleeve's companies below the size floor", "",
+                table(f[f["window"] == w.id],
+                      {"companies": "", "below_size_floor": ".1%",
+                       "below_size_floor_at_worst": ".1%"})]  # fmt: skip
         o = t["sensitivities"]
         o = o[o["window"] == w.id].reset_index(drop=True)
         some = {k: bands[k] for k in ("cagr_real", "volatility", "equity_risk_share",

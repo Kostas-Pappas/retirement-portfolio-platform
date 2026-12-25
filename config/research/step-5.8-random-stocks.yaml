@@ -1,8 +1,9 @@
 # Step 5.8: random stock portfolios. How risky are 10, 15, 20 or 30 shares? (Phase 2 §3.2-3.4, H1,
 # D-02, D-05, D-06, E-10, M2-04.)
 #
-# WRITTEN BEFORE THE RESULTS (M2-08). Known when this file was written: all results of steps 5.6 to
-# 5.7c, and the stock report of step 5.4b (among them: equal amounts in all companies earned 9.4% a year
+# WRITTEN BEFORE THE RESULTS (M2-08); second version, changed before any run after a check by
+# the review thread: the hurdle alpha for both readings, and wording. Known when this file was
+# written: all results of steps 5.6 to 5.7c, and the stock report of step 5.4b (among them: equal amounts in all companies earned 9.4% a year
 # from 2005, by size 10.1%, MSCI World 9.7%). No random portfolio had been drawn from real data.
 #
 # WHAT IT SHOWS. What the number of shares does to risk when the picks have NO skill. It cannot show
@@ -14,9 +15,12 @@
 #   index members, later delistings included, size and trading floors, one share class).
 # * A company is held until it leaves its index, stops trading, or is replaced by chance (15% a year).
 #   It is replaced at the next quarterly list by a new draw. Money from a takeover earns the overnight
-#   rate until then. A company that only falls below the size floor is kept.
+#   rate until then. A company that only falls below the size floor is kept (this
+#   is the reading of "removed from the universe" in Phase 2 §3.2); the report shows how many do.
 # * Each quarter, as in P0, the sleeve goes back to 20% and the companies to their target weights (equal, or
 #   by market value). Orders under EUR 500 are skipped and the ETFs take up the difference.
+# * Fractions of shares are assumed. Tokyo trades in lots of 100: at 30 companies (about EUR 2,700 each)
+#   some Japanese ones could not be bought in practice.
 # * The first 10 of a draw of 30 are the 10-share sleeve, so sizes are compared on the same luck.
 #
 # TWO READINGS.
@@ -36,14 +40,20 @@
 #
 # HOW IT WILL BE READ. This study chooses nothing: the number of shares is PK's decision, after steps 5.10
 # and 5.11. For each N: the spread of results (10th to 90th percentile) is DISPERSION FROM
-# CONCENTRATION, not a cost; the cost is the gap between the median sleeve and P0. Also shown: the sleeve's
+# CONCENTRATION, not a cost. The gap between the median sleeve and P0 at zero alpha holds the trading
+# costs, the loss from higher volatility, and what the fund EUNL earned above the net index.
+# Percentages count draws over ONE past; they are not chances for the future. Also shown: the sleeve's
 # share of equity risk against its 27.8% share of equity capital (E-10), and how often a sleeve
 # ends behind P0 and behind P0-RM (P0 with fewer or more bonds, so that its volatility is the same as that
 # sleeve's; known only afterwards, so a fair comparison and not a strategy).
-# The hurdle alpha S * w * TE^2 / (2 * sigma), plus the extra costs, is FOR INTUITION ONLY. The hurdle that
-# counts is the one on the shortfall measure (step 5.11); no figure here replaces it.
+# M2-02 matches P0-RM on EXPECTED volatility. This study alone departs from that; steps 5.10 and 5.11 do not.
+# The hurdle alpha S * w * TE^2 / (2 * sigma), plus the extra costs, is FOR INTUITION ONLY. It is shown for
+# both readings and QUOTED WITH THE TRACKING ERROR AS HAPPENED: zero alpha removes the swings of the average
+# draw against the index, which more companies do not diversify away. The hurdle that counts is the one on the
+# shortfall measure (step 5.11); no figure here replaces it.
 #
-# CHECKS, fixed now. If one fails, the results are not used until the cause is found:
+# CHECKS, fixed now. If one fails, the results are not used until the cause is found. A limit is not changed
+# after a run: a new version of this file is registered first.
 # 1. P0 in the weekly program against P0 in the daily ledger.
 # 2. The average drawn sleeve, before costs, against its expected return worked out without drawing.
 # 3. The average zero-alpha sleeve against the index.

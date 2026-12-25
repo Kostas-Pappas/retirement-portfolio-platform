@@ -300,4 +300,7 @@ def test_the_whole_study_on_made_up_data() -> None:
     assert five["tracking_error_p50"] > ten["tracking_error_p50"]
     assert five["equity_risk_share_p50"] > ten["equity_risk_share_p50"] > 0
     assert five["equity_capital_share_p50"] == pytest.approx(0.2 / 0.7)
-    assert rep.tables["hurdle_alpha"]["alpha"].notna().all()
+    h = rep.tables["hurdle_alpha"]
+    assert len(h) == len(s) and h["alpha"].notna().all()
+    assert set(h.loc[h["quoted"], "reading"]) == {"as happened"}
+    assert (rep.tables["below_size_floor"]["below_size_floor"] == 0).all()
