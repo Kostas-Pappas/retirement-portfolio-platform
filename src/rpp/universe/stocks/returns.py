@@ -90,6 +90,23 @@ def weekly_returns_eur(
                                                                 "used"]])  # fmt: skip
 
 
+def weekly_payouts(tables: dict[str, pd.DataFrame], log: pd.DataFrame) -> pd.DataFrame:
+    """The part of each week's return that was paid out: total less price return, never negative.
+    Same shape as ``StockReturns.ret``. Weeks with a correction in ``log``, and the week after,
+    count as 0."""
+    w = tables["weekly"].sort_values(["id", "date"], kind="stable").reset_index(drop=True)
+    first = w["id"].ne(w["id"].shift())
+    paid = (w["tr"] / w["tr"].shift() - w["px"] / w["px"].shift()).mask(first)
+    fixed = pd.MultiIndex.from_frame(log[["id", "date"]])
+    wrong = pd.Series(pd.MultiIndex.from_frame(w[["id", "date"]]).isin(fixed), index=w.index)
+    wrong |= wrong.shift(1, fill_value=False) & ~first
+    w["paid"] = paid.clip(lower=0.0).mask(wrong, 0.0).fillna(0.0)
+    w["friday"] = w["date"] + pd.to_timedelta(4 - w["date"].dt.weekday, unit="D")
+    out = w.pivot(index="friday", columns="id", values="paid")
+    weeks = pd.date_range(out.index.min(), out.index.max(), freq="W-FRI")
+    return out.reindex(weeks).fillna(0.0)
+
+
 def _entries(rows: pd.DataFrame, rule: str, before: pd.Series, used: pd.Series) -> pd.DataFrame:
     return pd.DataFrame({"rule": rule, "id": rows["id"], "date": rows["date"],
                          "before": np.expm1(before), "used": np.expm1(used)})  # fmt: skip

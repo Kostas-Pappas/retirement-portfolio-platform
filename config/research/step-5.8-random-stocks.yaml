@@ -1,0 +1,92 @@
+# Step 5.8: random stock portfolios. How risky are 10, 15, 20 or 30 shares? (Phase 2 §3.2-3.4, H1,
+# D-02, D-05, D-06, E-10, M2-04.)
+#
+# WRITTEN BEFORE THE RESULTS (M2-08). Known when this file was written: all results of steps 5.6 to
+# 5.7c, and the stock report of step 5.4b (among them: equal amounts in all companies earned 9.4% a year
+# from 2005, by size 10.1%, MSCI World 9.7%). No random portfolio had been drawn from real data.
+#
+# WHAT IT SHOWS. What the number of shares does to risk when the picks have NO skill. It cannot show
+# that the client's picks will do better or worse than chance.
+#
+# THE PORTFOLIO. 80% is P0's ETF book, 20% is a sleeve of N random companies. The control P0 holds MSCI
+# World (EUNL) instead of the sleeve. Both are run by the same weekly program, with the same costs.
+# * Companies are drawn with equal chance from those that could be held on that day (step 5.4b: past
+#   index members, later delistings included, size and trading floors, one share class).
+# * A company is held until it leaves its index, stops trading, or is replaced by chance (15% a year).
+#   It is replaced at the next quarterly list by a new draw. Money from a takeover earns the overnight
+#   rate until then. A company that only falls below the size floor is kept.
+# * Each quarter, as in P0, the sleeve goes back to 20% and the companies to their target weights (equal, or
+#   by market value). Orders under EUR 500 are skipped and the ETFs take up the difference.
+# * The first 10 of a draw of 30 are the 10-share sleeve, so sizes are compared on the same luck.
+#
+# TWO READINGS.
+# * ZERO ALPHA (shown first). Every week all companies' returns are moved by one amount, so that the
+#   average sleeve earns exactly the MSCI World net index: before trading costs, after dividend tax.
+#   (That index deducts dividend tax at rates close to a Greek private holder's: 30% for the US.) What
+#   is left is concentration and cost.
+# * AS HAPPENED. The same draws without that shift. The difference is the tilt of a random draw (smaller
+#   companies, other countries), not skill.
+#
+# COSTS AND TAX, base tax case. IBKR fees per order; the schedule for Europe is used for Canada, Japan
+# and Australia as well (ASSUMPTION). Taxes on buying shares by country. Half the bid-ask spread per
+# trade: 5 basis points (ASSUMPTION, no spreads were downloaded for shares). Currency conversion:
+# 3 basis points of each trade not in euro (ASSUMPTION for automatic conversion). Dividends: tax withheld
+# abroad, at least 5% in all; they are the total return less the price return, so a spin-off is taxed like
+# a dividend. No tax on gains.
+#
+# HOW IT WILL BE READ. This study chooses nothing: the number of shares is PK's decision, after steps 5.10
+# and 5.11. For each N: the spread of results (10th to 90th percentile) is DISPERSION FROM
+# CONCENTRATION, not a cost; the cost is the gap between the median sleeve and P0. Also shown: the sleeve's
+# share of equity risk against its 27.8% share of equity capital (E-10), and how often a sleeve
+# ends behind P0 and behind P0-RM (P0 with fewer or more bonds, so that its volatility is the same as that
+# sleeve's; known only afterwards, so a fair comparison and not a strategy).
+# The hurdle alpha S * w * TE^2 / (2 * sigma), plus the extra costs, is FOR INTUITION ONLY. The hurdle that
+# counts is the one on the shortfall measure (step 5.11); no figure here replaces it.
+#
+# CHECKS, fixed now. If one fails, the results are not used until the cause is found:
+# 1. P0 in the weekly program against P0 in the daily ledger.
+# 2. The average drawn sleeve, before costs, against its expected return worked out without drawing.
+# 3. The average zero-alpha sleeve against the index.
+# 4. Chance differences shrink with the square root of N: tracking error at 10 shares / at 30 shares is
+#    near 1.73.
+#
+# NOT HERE: sleeves matched to the client's list (it has not arrived, D-08); quality and
+# dividend-growth sleeves (company accounts not downloaded); shortfall measure (steps 5.10 and 5.11).
+kind: sleeves
+id: step-5.8-random-stocks
+etf_book: {EQ_GLOBAL: 0.44, EQ_EMERGING: 0.08, FI_EUR_GOVT: 0.20, FI_UST_EURH: 0.08}
+stand_in: EQ_GLOBAL             # holds the sleeve's 20% in P0, and gives the zero-alpha index
+sleeve: 0.20
+check: quarterly
+min_trade_eur: 500
+windows:
+  - {id: primary, label: "2015 onward (primary)", start: 2015-01-01}
+  - {id: extended, label: "2005 onward (robustness, partly proxies)", start: 2005-01-01}
+
+sleeves: 10000
+seed: 58
+counts: [10, 15, 20, 30]
+weightings: [equal, size]
+replaced_per_year: 0.15
+half_spread_bps: 5.0
+conversion_bps: 3.0
+behind_by_eur: [20000, 50000]       # share of sleeves that end this far behind P0, real EUR
+
+# Zero alpha, equal weights, one thing changed. Shown, never ranked.
+sensitivities:
+  - {id: "no chance replacement", replaced_per_year: 0.0}
+  - {id: "30% replaced a year", replaced_per_year: 0.30}
+  - {id: "larger companies drawn more often", draw: size}     # chance in proportion to market value
+  - {id: "companies left to drift", drift: true}              # only the sleeve goes back to 20%
+  - {id: "double trading costs", cost_multiplier: 2.0}
+
+# Rule-based comparators, as happened: the N largest companies, renewed each quarter (M2-04). They are
+# yardsticks, not proposals (C-03).
+largest: true
+
+limits:
+  control_growth_gap: 0.001       # 1: a year
+  control_volatility_gap: 0.003
+  expected_growth_gap: 0.001      # 2: a year
+  zero_alpha_gap: 0.0005          # 3: a year
+  tracking_ratio: [1.5, 2.0]      # 4

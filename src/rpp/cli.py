@@ -274,8 +274,10 @@ def _backtest(args: argparse.Namespace) -> int:
 def _study(args: argparse.Namespace) -> int:
     from rpp.research.methods import load_methods, run_methods, write_methods
     from rpp.research.overlays import load_overlays, run_overlays, write_overlays
+    from rpp.research.sleeves import load_sleeves, run_sleeves, write_sleeves
     from rpp.research.study import load_study, run_study, study_kind, write_study
     from rpp.storage.hashing import sha256_file
+    from rpp.universe.stocks.eligible import load_stock_rules, load_stock_tables
 
     files = _config_files(args.config, study=args.study)
     if files is None:
@@ -285,7 +287,8 @@ def _study(args: argparse.Namespace) -> int:
     methods = load_methods(files["study"]) if kind == "methods" else None
     overlays = load_overlays(files["study"]) if kind == "overlays" else None
     mixes = load_study(files["study"]) if kind == "mixes" else None
-    plan = methods or overlays or mixes
+    sleeves = load_sleeves(files["study"]) if kind == "sleeves" else None
+    plan = methods or overlays or mixes or sleeves
     assert plan is not None
     blocks = plan.blocks
     x = _inputs(ws, files, blocks, None)
@@ -299,6 +302,7 @@ def _study(args: argparse.Namespace) -> int:
     def say(m: str) -> None:
         print(m, file=sys.stderr)
 
+    ok = True
     if methods:
         tables, starts = run_methods(methods, x, context, say)
         trials = len(tables["trials"])
@@ -311,6 +315,16 @@ def _study(args: argparse.Namespace) -> int:
 
         def write(run: StagedRun, src: str) -> str:
             return write_overlays(overlays, tables, starts, run, src)
+    elif sleeves:
+        files["stocks"] = args.config / "universe" / "stocks.yaml"
+        rules, stock_data = load_stock_rules(files["stocks"]), load_stock_tables(ws)
+        found = run_sleeves(sleeves, x, stock_data, rules, context, say)
+        trials = len(found.tables["sleeves"]) + len(found.tables["sensitivities"])
+        ok = found.passed
+        bundle = ", ".join(sorted(stock_data["members"]["bundle_id"].unique()))
+
+        def write(run: StagedRun, src: str) -> str:
+            return write_sleeves(found, run, f"{src}, stocks {bundle}")
     else:
         assert mixes is not None
         rep = run_study(mixes, x, context, say)
@@ -319,8 +333,8 @@ def _study(args: argparse.Namespace) -> int:
         def write(run: StagedRun, src: str) -> str:
             return write_study(rep, run, src)
 
-    print(_publish(ws, "study", files, x, write, trials=trials))
-    return 0
+    print(_publish(ws, "study", files, x, write, trials=trials, checks_passed=ok))
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":
