@@ -30,13 +30,16 @@ Euros of today after 20 years, from EUR 400,000, no payments in or out, after fu
 | 80% shares | 751,000 | 260,000 / 216,000 | 16% / 19% |
 | 90% shares | 772,000 | 235,000 / 189,000 | 18% / 21% |
 
-* **The part in shares decides.** Bond mix, cash taken from bonds and 10% gold change much less. The three bond mixes with more US Treasuries move the median by EUR 3,000 to 7,000 and the 5th percentile by about 1,000.
+* **The part in shares decides.** Bond mix, cash taken from bonds and 10% gold change much less. The three bond mixes with more US Treasuries move the median by EUR 3,000 to 7,000 and the 5th percentile by about 1,000; they were given the same return as P0's bonds, so this is partly an input.
 * **Individual shares without extra return fail in all 48 combinations.** 20% in 20 companies ends EUR 6,000 behind P0 in the middle and 5,500 at the 5th percentile. +1% a year never passes; +2% passes from a share of 10%, in all three regional cases. The blocks confirm it for 20 companies; other numbers of companies have no second method.
+* **The harder cases ask for more.** For the median alone to gain EUR 20,000, 20% in 20 companies needs about 1.1% a year (repression), 1.2% (low returns), 1.3% (stagflation) or 1.75% (lost decade). With a 10% part even +3% is not enough in a lost decade.
 * **A lost decade hurts more than anything else here:** 63% of P0's paths end with a real loss (stagflation 43%, repression 33%, low returns 36%).
-* If the tax exemption of funds is denied, P0's median falls to EUR 661,000.
+* If the tax exemption of funds is denied, P0's median falls to EUR 661,000. Then 20% in 20 companies at zero extra return is EUR 7,700 ahead in the middle (interval 3,700 to 11,500) and 5,000 behind at the 5th percentile: still a fail, but with another sign.
 
 ## Limits
 - P0 lost 28% in real terms in 2008. With fat tails almost no simulated year is as bad; with blocks 1 in 100 is. One such year fell in the 21 we have. Read the risk with the blocks, and even those may be too mild.
+- Over a whole year fat tails are no harsher than the normal method: P0's worst year on the median path is -22% in both, -30% with blocks.
+- The check of median growth does not cover the blocks (21 of 28 sets of paths). A check of their average growth is to be added.
 - The blocks repeat our own months from 2000. They cannot show anything that did not happen since then.
 - Medians differ between methods (762,000 with blocks) because history's monthly losses are larger than its gains: with the same average the middle path is then higher.
 - Shares do not make up for lasting inflation in any case. This is harsh over 20 years.
@@ -45,4 +48,4 @@ Euros of today after 20 years, from EUR 400,000, no payments in or out, after fu
 - The fourth bond mix of step 5.7, with 1-3 year euro bonds, was not tested (D5-29).
 - Costs are a share of the traded amount and gains tax uses the average cost; the ledger is not used.
 
-A second, separately written calculation with its own random numbers gives the same figures for P0, 50%, 90% and the part in individual shares.
+A second, separately written calculation with its own random numbers gives the same figures for P0, 50%, 90% and the part in individual shares. The independent reviewer ran the study on 953c72b and got identical tables.
