@@ -508,8 +508,8 @@ def run_simulation(
 
 
 def confirmed(study: SimulationStudy, d: pd.DataFrame) -> pd.DataFrame:
-    """A pass of the main method that the second one does not give is not robust; one that the second
-    method was not run for says so."""
+    """A pass of the main method that the second one does not give is not robust; one that the
+    second method was not run for says so."""
     keys = ["case", "stock_share", "companies", "extra_return"]
     second = d[(d["method"] == study.second_method) & (d["verdict"] != "")]
     other = second.set_index(keys)["verdict"].to_dict()
@@ -699,7 +699,8 @@ def _markdown(rep: SimulationReport, source: str) -> str:
         f"Rule D5-19 (b): lower end of the interval of the median gain at least EUR "
         f"{s.hurdle_eur:,.0f}, and that of the 5th percentile not below 0. Number of the "
         f"{len(s.stock_shares) * len(s.tracking_error)} combinations of share and companies:", "",
-        table(counts, {"case": "", "extra_return": "+.0%", PASS: "", ALONE: "", WEAK: "", OPEN: "", FAIL: ""}),
+        table(counts, {"case": "", "extra_return": "+.0%",
+                       **dict.fromkeys((PASS, ALONE, WEAK, OPEN, FAIL), "")}),
         "", "**The verdict on a stock share is the one at zero extra return.** The other rows "
         f"show what would be needed. Not robust: a pass that {s.second_method} does not confirm "
         f"(checked for {s.confirm_companies} companies only).",
