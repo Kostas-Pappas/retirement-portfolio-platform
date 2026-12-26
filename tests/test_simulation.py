@@ -11,6 +11,7 @@ import pytest
 
 from rpp.research import simulation as study_module
 from rpp.research.simulation import (
+    ALONE,
     FAIL,
     OPEN,
     PASS,
@@ -226,7 +227,7 @@ def test_a_pass_needs_the_second_method() -> None:
     ]  # fmt: skip
     rows.append({**keys, "companies": 30, "method": "fat", "extra_return": 0.02, "verdict": PASS})
     got = confirmed(STUDY, pd.DataFrame(rows))
-    assert list(got["verdict"]) == [WEAK, OPEN, PASS, PASS, FAIL, OPEN, PASS]
+    assert list(got["verdict"]) == [WEAK, OPEN, PASS, PASS, FAIL, OPEN, ALONE]
 
 
 def test_common_luck_cancels_in_the_intervals() -> None:

@@ -54,6 +54,7 @@ from rpp.simulation.policies import (
     stock_growth,
     summary,
 )
+from rpp.storage.hashing import sha256_file
 from rpp.storage.runs import StagedRun
 
 CONTROL = "P0"
@@ -64,6 +65,7 @@ FACTOR_BLOCKS = {
 }  # fmt: skip
 WORLD = "EQ_GLOBAL"
 PASS, FAIL, OPEN, WEAK = "pass", "fail", "inconclusive", "not robust"
+ALONE = "pass, not confirmed by a second method"
 Say = Callable[[str], None]
 
 
@@ -506,13 +508,18 @@ def run_simulation(
 
 
 def confirmed(study: SimulationStudy, d: pd.DataFrame) -> pd.DataFrame:
-    """A pass of the main method that the second one does not give is not robust."""
+    """A pass of the main method that the second one does not give is not robust; one that the second
+    method was not run for says so."""
     keys = ["case", "stock_share", "companies", "extra_return"]
     second = d[(d["method"] == study.second_method) & (d["verdict"] != "")]
     other = second.set_index(keys)["verdict"].to_dict()
     out = d.copy()
+
+    def final(v: str, k: tuple[Any, ...]) -> str:
+        return {PASS: PASS, None: ALONE}.get(other.get(k), WEAK) if v == PASS else v
+
     out["verdict"] = [
-        WEAK if v == PASS and m == study.main_method and other.get(tuple(k), PASS) != PASS else v
+        final(v, tuple(k)) if m == study.main_method else v
         for v, m, k in zip(d["verdict"], d["method"], d[keys].itertuples(index=False), strict=True)
     ]
     return out
@@ -588,7 +595,10 @@ def _needed(study: SimulationStudy, stocks: pd.DataFrame, a: Assumptions) -> pd.
             "median_hurdle": solve("median_gain", study.hurdle_eur),
             "p5_equal": solve("p5_gain", 0.0),
             "p5_equal_rm": solve("p5_gain_rm", 0.0),
-            "lowest_tested_pass": min(g.loc[g["verdict"] == PASS, "extra_return"], default=np.nan),
+            "lowest_tested_pass": min(
+                g.loc[g["verdict"].isin([PASS, ALONE]), "extra_return"], default=np.nan
+            ),
+            "second_method": "yes" if n == study.confirm_companies else "no",
         })  # fmt: skip
     return pd.DataFrame(rows)
 
@@ -641,7 +651,7 @@ def _markdown(rep: SimulationReport, source: str) -> str:
     judged = stock[(stock["method"] == s.main_method) & stock["case"].isin(regional)]
     zero = stock[(stock["extra_return"] == 0) & (stock["companies"] == s.confirm_companies)]
     counts = judged.groupby(["case", "extra_return", "verdict"]).size().unstack(fill_value=0)
-    counts = counts.reindex(columns=[PASS, WEAK, OPEN, FAIL], fill_value=0).reset_index()
+    counts = counts.reindex(columns=[PASS, ALONE, WEAK, OPEN, FAIL], fill_value=0).reset_index()
     proof = stock[(stock["method"] == s.second_method) & (stock["verdict"] != "")]
     dollar = np.sqrt(sum(a.uncertainty[k] ** 2 for k in ("shares_common", "shares_regional", FX)))
     past = t["past"].pivot(index="year", columns="method", values="place").reset_index()
@@ -649,7 +659,8 @@ def _markdown(rep: SimulationReport, source: str) -> str:
     past.columns = pd.Index([str(c) for c in past.columns])
     out = [
         f"# {y} years ahead ({s.id})", "",
-        f"- Source: {source}; assumptions version {a.version} ({a.status}).",
+        f"- Source: {source}; assumptions version {a.version} ({a.status}), SHA-256 "
+        f"{sha256_file(s.assumptions)}.",
         "- **Nothing is selected here.** Spending from the portfolio, where cash reserves, glide "
         "paths and the order of returns matter, is step 5.11.",
         f"- {s.paths:,} paths for each method and case, EUR {rep.capital:,.0f} at the start, no "
@@ -666,6 +677,9 @@ def _markdown(rep: SimulationReport, source: str) -> str:
         table(mid, {"portfolio": "", "label": "", **own}),
         "", f"### The same with {s.second_method}", "",
         table(mid2, {"portfolio": "", "label": "", **own}),
+        "", "The bond mixes (UST) have the same assumed return as P0's bonds: a difference comes "
+        "from risk and the path of yields only. The fourth mix on the shortlist of step 5.7, with "
+        "1-3 year euro bonds, was not tested (D5-29), so that shortlist is not closed.",
         "", "Earlier years:", "", table(mid, {"portfolio": "", **early}),
         "", "Gap to P0 on the same paths, with 90% intervals (randomness of the paths only):", "",
         table(mid[mid["portfolio"] != CONTROL], {"portfolio": "", **gap, "behind_p0": ".0%"}),
@@ -685,7 +699,7 @@ def _markdown(rep: SimulationReport, source: str) -> str:
         f"Rule D5-19 (b): lower end of the interval of the median gain at least EUR "
         f"{s.hurdle_eur:,.0f}, and that of the 5th percentile not below 0. Number of the "
         f"{len(s.stock_shares) * len(s.tracking_error)} combinations of share and companies:", "",
-        table(counts, {"case": "", "extra_return": "+.0%", PASS: "", WEAK: "", OPEN: "", FAIL: ""}),
+        table(counts, {"case": "", "extra_return": "+.0%", PASS: "", ALONE: "", WEAK: "", OPEN: "", FAIL: ""}),
         "", "**The verdict on a stock share is the one at zero extra return.** The other rows "
         f"show what would be needed. Not robust: a pass that {s.second_method} does not confirm "
         f"(checked for {s.confirm_companies} companies only).",
@@ -700,7 +714,7 @@ def _markdown(rep: SimulationReport, source: str) -> str:
         "Empty: not reached between the smallest and largest one tested.", "",
         table(t["needed"], {"case": "", "stock_share": ".0%", "companies": "",
               "median_equal": ".2%", "median_hurdle": ".2%", "p5_equal": ".2%",
-              "p5_equal_rm": ".2%", "lowest_tested_pass": "+.0%"}),
+              "p5_equal_rm": ".2%", "lowest_tested_pass": "+.0%", "second_method": ""}),
         "", f"### No extra return, {s.confirm_companies} companies: median gain", "",
         _pivot(zero, ["method", "stock_share"], "case", "median_gain", ",.0f"),
         "", f"### No extra return, {s.confirm_companies} companies: 5th percentile gain", "",
