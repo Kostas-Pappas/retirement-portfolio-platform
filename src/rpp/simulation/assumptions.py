@@ -29,17 +29,19 @@ PARTS_TOLERANCE = 0.05  # points a year, for the rounded parts of a regional ret
 
 
 def log_volatility(growth: float, vol: float) -> float:
-    """Volatility of the yearly log return if the simple return has volatility ``vol`` (lognormal).
+    """Yearly volatility of the log return, for a volatility ``vol`` of simple MONTHLY returns times
+    the square root of 12 (lognormal months).
 
-    With mean 1 + a and spread vol, s² = ln(1 + vol² / (1 + a)²), and 1 + a = (1 + g) exp(s²/2).
+    A month has mean 1 + a and spread v = vol / sqrt(12); s² = ln(1 + v² / (1 + a)²), and
+    1 + a = (1 + g) exp(s²/2) with g the compound return of a month.
     """
-    s2 = 0.0
+    month, v, s2 = (1 + growth) ** (1 / 12), vol / np.sqrt(12), 0.0
     for _ in range(100):
-        new = float(np.log1p(vol**2 / ((1 + growth) ** 2 * np.exp(s2))))
-        if abs(new - s2) < 1e-15:
+        new = float(np.log1p(v**2 / (month**2 * np.exp(s2))))
+        if abs(new - s2) < 1e-16:
             break
         s2 = new
-    return float(np.sqrt(s2))
+    return float(np.sqrt(12 * s2))
 
 
 def average_return(growth: float, vol: float) -> float:
@@ -79,12 +81,13 @@ class Case:
     label: str
     regional: bool
     first: Mapping[str, float]  # compound EUR return a year in the first years; includes cash
-    long_run: Mapping[str, float]
+    long_run: Mapping[str, float]  # for bonds the level of yields, not a return
     eurusd: float
     inflation: float  # level inflation is drawn to in the first years
     yield_level: float  # the same for bond yields
     correlation: Floats
     volatility: float = 1.0  # multiple of all volatilities
+    stock_bond: float | None = None  # its own correlation, if it has one
 
 
 @dataclass(frozen=True)
@@ -170,14 +173,15 @@ class Assumptions:
         return float(np.sqrt(w @ self.covariance_eur() @ w))
 
     def mix_return(self, weights: Mapping[str, float], returns: Mapping[str, float]) -> float:
-        """Compound return of a mix kept at fixed weights: averages add up, compound ones do not."""
+        """Compound return of a mix brought back to fixed weights each month: average monthly
+        returns add up, compound ones do not."""
         vol = dict(zip(self.order, np.sqrt(np.diag(self.covariance_eur())), strict=True))
         mean = sum(
-            w * (returns[k] if k == "cash" else average_return(returns[k], float(vol[k])))
+            w * ((1 + average_return(returns[k], float(vol.get(k, 0.0)))) ** (1 / 12) - 1)
             for k, w in weights.items()
         )
         sd = self.mix_volatility(weights)
-        return float((1 + mean) / np.sqrt(1 + sd**2 / (1 + mean) ** 2) - 1)
+        return float(((1 + mean) / np.sqrt(1 + sd**2 / 12 / (1 + mean) ** 2)) ** 12 - 1)
 
     def schedule(self, first: float, long_run: float, months: int) -> Floats:
         """A yearly figure for each month: the first years, a straight line, the long run."""
@@ -195,7 +199,7 @@ class Assumptions:
 
 
 def check_correlation(c: Floats) -> None:
-    if not np.allclose(c, c.T) or not np.allclose(np.diag(c), 1) or np.any(np.abs(c) > 1):
+    if not np.allclose(c, c.T) or not np.allclose(np.diag(c), 1) or np.any(np.abs(c) > 1 + 1e-9):
         raise ValueError("not a correlation matrix")
     if (low := float(np.min(np.linalg.eigvalsh(c)))) < SMALLEST_EIGENVALUE:
         raise ValueError(f"correlations contradict each other: smallest eigenvalue {low:.4f}")
@@ -217,7 +221,7 @@ def _region(name: str, k: str, p: Mapping[str, float]) -> float:
     return float(p["return"])
 
 
-def _with_stock_bond(corr: Floats, order: Sequence[str], value: float) -> Floats:
+def with_stock_bond(corr: Floats, order: Sequence[str], value: float) -> Floats:
     out = corr.copy()
     for s in SHARES:
         for b in BONDS:
@@ -242,15 +246,18 @@ def load_assumptions(path: Path) -> Assumptions:
             k, str(r["label"]), True, returns, last, float(r["eurusd"]),
             float(i["anchor"]), float(b["yield_level"]), corr,
         )  # fmt: skip
+    bonds = {x: first[x] for x in BONDS}  # follows from the yields in every case; checked, not set
     for k, r in d["scenarios"].items():
         long_run = dict(last)
         for x, v in r.get("long_run", {}).items():
             long_run |= dict.fromkeys(SHARES if x == "shares" else (x,), float(v))
-        own = _with_stock_bond(corr, order, float(r["stock_bond"])) if "stock_bond" in r else corr
+        link = float(r["stock_bond"]) if "stock_bond" in r else None
+        own = corr if link is None else with_stock_bond(corr, order, link)
         cases[k] = Case(
-            k, str(r["label"]), False, {x: float(v) for x, v in r["returns"].items()}, long_run,
+            k, str(r["label"]), False, bonds | {x: float(v) for x, v in r["returns"].items()},
+            long_run,
             float(r["eurusd"]), float(r["inflation"]), float(r["yield_level"]), own,
-            float(r.get("volatility", 1.0)),
+            float(r.get("volatility", 1.0)), link,
         )  # fmt: skip
     rates = Rates(
         b["duration"], b["convexity"], b["start_yield"], float(b["half_life_years"]),

@@ -31,12 +31,15 @@ P0 = {
 
 
 def test_average_return_against_a_large_sample() -> None:
+    """In simulated MONTHS: 17% is the monthly volatility times the square root of 12."""
     rng = np.random.default_rng(1)
     s = log_volatility(0.055, 0.17)
-    r = np.exp(np.log(1.055) + s * rng.standard_normal(2_000_000)) - 1
-    assert r.mean() == pytest.approx(average_return(0.055, 0.17), abs=5e-4)
-    assert r.std() == pytest.approx(0.17, abs=5e-4)
-    assert np.median(r) == pytest.approx(0.055, abs=5e-4)
+    r = np.exp(np.log(1.055) / 12 + s / np.sqrt(12) * rng.standard_normal((200_000, 12)))
+    assert r.std() * np.sqrt(12) == pytest.approx(0.17, abs=5e-4)
+    year = r.prod(1) - 1
+    assert year.mean() == pytest.approx(average_return(0.055, 0.17), abs=1e-3)
+    assert np.median(year) == pytest.approx(0.055, abs=1e-3)
+    assert average_return(0.055, 0.17) == pytest.approx(0.0702, abs=1e-4)
 
 
 def test_currency_goes_there_and_back() -> None:
@@ -73,10 +76,10 @@ def test_compound_return_of_a_mix_against_a_simulation() -> None:
     s = np.sqrt(np.diag(cov))
     chol = np.linalg.cholesky(cov / np.outer(s, s))
     logs = np.array([np.log(1 + MIDDLE.first[k]) / 12 for k in keys])
-    sm = np.array([log_volatility(0.0, x / np.sqrt(12)) for x in s])
+    sm = np.array([log_volatility(0.0, x) / np.sqrt(12) for x in s])
     r = np.exp(logs + (rng.standard_normal((4000, 120, len(keys))) @ chol.T) * sm) - 1
     growth = np.log1p(r @ np.array([P0[k] for k in keys])).sum(1) / 10
-    assert np.exp(growth.mean()) - 1 == pytest.approx(A.mix_return(P0, MIDDLE.first), abs=0.002)
+    assert np.exp(growth.mean()) - 1 == pytest.approx(A.mix_return(P0, MIDDLE.first), abs=0.001)
 
 
 def test_inflation_averages_what_was_decided() -> None:

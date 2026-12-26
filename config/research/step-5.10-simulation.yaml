@@ -1,0 +1,146 @@
+# Step 5.10: 20 years ahead. How do different portfolios, and a part in individual shares, do on simulated
+# paths? (E8, M2-02, M2-07, A3-10; PK's decisions D5-19 (b), D5-24 and D5-27 of 2026-12-26.)
+#
+# VERSION 1. WRITTEN BEFORE THE RESULTS (M2-08). Known when written: steps 5.6 to 5.9, and test runs of the
+# market paths alone (middle returns, volatilities, inflation), needed to check them against the assumptions.
+# No portfolio had been simulated.
+#
+# THE THREE REGIONAL CASES ARE SEPARATE SETS WITHOUT WEIGHTS. gap_narrows is the middle one, not the expected result.
+# In every case shares do NOT make up for lasting inflation: each extra point costs a point of real return. This is
+# harsh over 20 years and favours cash.
+#
+# NOTHING IS CHOSEN HERE. PK: the final portfolio is not chosen on CAGR, Sharpe ratio, median end wealth or past
+# results alone. Spending from the portfolio is step 5.11: only there do cash reserves, glide paths and the order
+# of returns show their use, so here they are shown without a verdict.
+#
+# ASSUMPTIONS FILE: config/assumptions/capital-markets.yaml. The run stops unless it is frozen.
+#
+# PATHS: 10,000 paths of 240 months for each of four kinds of surprises and seven cases. The averages are drawn
+# anew for each path (parameter uncertainty), inflation is persistent. One seed: every portfolio, case and stock
+# share sees the same surprises. Main reading: fat tails.
+# * gaussian; fat (t with 5 degrees, capped); bootstrap (blocks of our own months from 2000, mean 12 months,
+#   scaled to the assumed volatilities, with the correlations of history);
+# * regimes: stressed correlations. A recession state (8% of the time: volatility doubles, regions move together,
+#   bonds protect) and an inflation state (5%: shares and bonds fall together). On average the assumed volatility and
+#   correlation come out. Returns are not lowered in these states. A case with its own correlation of shares and
+#   bonds (stagflation) keeps that one in both states.
+# * The bootstrap keeps the correlations of history in every case, stagflation included.
+# * The four extra scenarios have no probability and are never averaged with the others.
+#
+# PORTFOLIOS. P0 (72/28) is the strategic benchmark. Shares are split as in P0 (8 of 9 parts MSCI World, 1 part
+# emerging), bonds as in P0 (5 of 7 euro government, 2 of 7 US Treasuries hedged). Rebalanced each quarter.
+#
+# INDIVIDUAL SHARES: 5, 10, 15, 20% out of the World fund, 10 to 30 companies, extra return -3 to +3% a year before
+# costs, every year, added to the average (not the compound) return. Zero is the baseline. The gap to the index comes from step 5.8 as happened (equal amounts, from
+# 2015), including the tilt away from the largest companies. The regional mix is that of the index; the sensitivity
+# "fewer US companies" uses the 27% of the random portfolios.
+# Both the simulation of the gap and the random numbers are the same for every number of companies; only the size of the
+# gap differs.
+# P0-RM: P0 with the shares/bonds split that gives the same expected volatility (M2-02).
+#
+# JUDGED (D5-19 b), for each stock share, number of companies and extra return, against P0, fat tails, each regional
+# case: PASS if the lower end of the 90% interval of the gain in median real end wealth is at least EUR 20,000 AND the
+# lower end of the interval of the 5th percentile difference is not below 0. FAIL if the upper end of either interval
+# misses. Otherwise INCONCLUSIVE, which is not a pass. A pass at some extra return says what the shares would have to
+# earn, not that they will.
+#
+# The interval covers the randomness of 10,000 paths only. It does NOT cover doubt about the assumptions: for that,
+# compare the cases, methods and sensitivities.
+#
+# SHOWN FOR EVERY PORTFOLIO: real wealth after 5, 10 and 20 years (5th, 10th, 50th, 90th percentile, average of the
+# worst 5%), chance of less than the start in real terms, largest fall, longest time below a real peak, worst real year
+# and decade.
+#
+# HONESTY CHECKS: middle returns, volatilities, inflation and correlations against the assumptions; largest monthly
+# move; and P0's real calendar years 2005-2025 placed in the simulated distribution.
+id: step-5.10
+kind: simulation
+assumptions: ../assumptions/capital-markets.yaml
+paths: 10000
+years: [5, 10, 20]
+seed: 20261226
+main_method: fat
+middle_case: gap_narrows
+hurdle_eur: 20000
+interval: {draws: 300, seed: 510}
+
+methods:
+  - {id: gaussian, label: "Normal", kind: gaussian}
+  - {id: fat, label: "Fat tails", kind: fat, degrees: 5, cap: 3}
+  - {id: bootstrap, label: "Own history in blocks", kind: bootstrap, block_months: 12}
+  - id: regimes
+    label: "Stressed correlations"
+    kind: regimes
+    states:
+      - {id: recession, share_of_time: 0.08, months: 8, volatility: 2.0, shares: 0.95, stock_bond: -0.30}
+      - {id: inflation shock, share_of_time: 0.05, months: 12, volatility: 1.8, shares: 0.90, stock_bond: 0.60}
+
+history:
+  start: 2000-01-31
+  # Developed markets outside the US, by size (ASSUMPTION; Canada is missing)
+  developed: {EQ_EUROPE: 0.65, EQ_JAPAN: 0.22, EQ_PACIFIC_EX_JAPAN: 0.13}
+
+# Yearly charges. Dividend tax is that inside the fund (Irish: 15% on US dividends) or on the shares themselves
+# (US 30%, others about 20%, Greek top-up). Yields: US 1.3%, other developed 2.9%, emerging 2.1%. ASSUMPTIONS, except
+# the fund fees (Bloomberg). Shares also pay 0.13% for trading (step 5.8).
+charges:
+  drag: {world: 0.0040, world_hedged: 0.0072, us: 0.0035, developed: 0.0045, emerging: 0.0045, bonds_eur: 0.0007,
+         bonds_us_hedged: 0.0010, cash: 0.0010, gold: 0.0012, stocks: 0.0059}
+  trade: {world: 0.0010, world_hedged: 0.0010, us: 0.0010, developed: 0.0010, emerging: 0.0012, bonds_eur: 0.0010,
+          bonds_us_hedged: 0.0010, cash: 0.0005, gold: 0.0010, stocks: 0.0010}
+# World hedged: 0.45% on the hedged amount (step 5.7c) on top of the fund. Hedging the dollar also costs the gap between the overnight rates: 1.4% now, assumed to fade to 0 by year 10.
+hedge_carry: [0.014, 0.0]
+taxes:            # share of gains; config/tax/greece.yaml. The first is the default. Wealth is shown as if sold.
+  TAX-CUSTOM: {gold: 0.15}
+  TAX-UCITS-DENIED: {funds: 0.15, gold: 0.15}
+  TAX-ART5B: {funds: 0.07, stocks: 0.07, gold: 0.07}
+
+shares: {world: 8, emerging: 1}
+bonds: {bonds_eur: 5, bonds_us_hedged: 2}
+portfolios:
+  - {id: S40, group: "Shares and bonds", label: "40% shares", shares: 0.40}
+  - {id: S50, group: "Shares and bonds", label: "50% shares", shares: 0.50}
+  - {id: S60, group: "Shares and bonds", label: "60% shares", shares: 0.60}
+  - {id: P0, group: "Shares and bonds", label: "P0: 72% shares", shares: 0.72}
+  - {id: S80, group: "Shares and bonds", label: "80% shares", shares: 0.80}
+  - {id: S90, group: "Shares and bonds", label: "90% shares", shares: 0.90}
+  - {id: C5, group: "Cash reserve", label: "72% shares, 5% cash from bonds", shares: 0.72, cash: 0.05}
+  - {id: C10, group: "Cash reserve", label: "72% shares, 10% cash from bonds", shares: 0.72, cash: 0.10}
+  - {id: C10P, group: "Cash reserve", label: "10% cash, rest as P0", shares: 0.648, cash: 0.10}
+  - {id: S60C10, group: "Cash reserve", label: "60% shares, 10% cash", shares: 0.60, cash: 0.10}
+  - {id: G72-40, group: "Glide path", label: "72% falling to 40%", shares: 0.72, shares_end: 0.40}
+  - {id: G80-50, group: "Glide path", label: "80% falling to 50%", shares: 0.80, shares_end: 0.50}
+  - {id: G90-40, group: "Glide path", label: "90% falling to 40%", shares: 0.90, shares_end: 0.40}
+  - {id: G50-72, group: "Glide path", label: "50% rising to 72%", shares: 0.50, shares_end: 0.72}
+  - {id: AU10, group: "One thing changed in P0", label: "10% gold, rest as P0", shares: 0.648, gold: 0.10}
+  - {id: H50, group: "One thing changed in P0", label: "half the dollar hedged", shares: 0.72, hedged: 0.5}
+  - {id: H100, group: "One thing changed in P0", label: "all of the dollar hedged", shares: 0.72, hedged: 1.0}
+  - {id: US50, group: "One thing changed in P0", label: "US 50% of developed shares", shares: 0.72, us: 0.50}
+
+stocks:
+  shares: [0.05, 0.10, 0.15, 0.20]
+  extra_return: [-0.03, -0.02, -0.01, 0.0, 0.01, 0.02, 0.03]
+  tracking_error: {10: 0.1084, 15: 0.0959, 20: 0.0890, 30: 0.0814}
+  # The tracking error above contains the tilt away from the largest US companies. With the regional mix changed
+  # openly instead, the part that is left (step 5.8, zero alpha) is used.
+  few_us: {us: 0.27, tracking_error: {10: 0.087, 15: 0.072, 20: 0.062, 30: 0.051}}
+
+sensitivities:    # fat tails, middle case; portfolios P0, S50, S90 and 20% in 20 companies without extra return
+  - {id: certain, label: "Averages known for sure", uncertain: false}
+  - {id: high_vol, label: "All volatilities 20% higher", volatility: 1.2}
+  - {id: low_vol, label: "All volatilities 20% lower", volatility: 0.8}
+  - {id: stock_bond_up, label: "Shares and bonds move together (0.6, as since 2022)", stock_bond: 0.6}
+  - {id: unsure, label: "Averages of shares twice as unsure", shares_common: 2.0, shares_regional: 1.2}
+  - {id: fast_inflation, label: "Inflation surprises fade in 5 months", inflation_half_life: 5}
+  - {id: short_blocks, label: "History in blocks of 6 months", method: bootstrap, block_months: 6}
+  - {id: long_blocks, label: "History in blocks of 24 months", method: bootstrap, block_months: 24}
+  - {id: other_seed, label: "Other random numbers", seed: 7}
+
+limits:           # checks; a run that misses one must not be used
+  middle_return: 0.0040           # first ten years, averages known, each asset, every method but history
+  volatility: 0.010
+  inflation_mean: 0.0025
+  inflation_spread: 0.004         # of 12-month rates
+  correlation: 0.03               # not for the bootstrap, which has its own
+  largest_month: 2.5              # growth of any asset in any month of any path: not above this, not below the next
+  smallest_month: 0.3
