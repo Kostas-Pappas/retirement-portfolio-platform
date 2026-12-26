@@ -18,7 +18,7 @@ The workspace needs an ETF bundle. Market paths, charges and assumptions are tho
 Two ways to follow the money: one growth series when nothing is taxed and there is no cash reserve (exact, because payments in proportion leave the mix alone), and every holding on its own otherwise. A test compares them. For a fixed amount the largest spending is worked out directly on each path; a test pays it out and sees that it just lasts.
 
 ## Result
-Run on 2026-12-26 on plan version 2, SHA-256 `7431465e…3c20`, assumptions `a2e0beff…274c`, paths of the step 5.10 file `e19f1579…6dc8`: 886 of 886 checks pass. A second calculation with other code and other random numbers agrees (P0, fixed, 30 years: 29.4 and 28.5% against 28.9%).
+Run on 2026-12-26 on plan version 2, SHA-256 `7431465e…3c20`, assumptions `a2e0beff…274c`, paths of the step 5.10 file `e19f1579…6dc8`: 886 of 886 checks pass. A second calculation with other code and other random numbers agrees (P0, fixed, 30 years: 29.4 and 28.5% against 28.9%). The reviewer's own run of the same program gives identical tables, and their own code gives the same verdicts.
 
 **Nothing is selected, and this is not the client's plan.** The requirements plan 20 years of growth first and spending only after that, as an option. Here spending starts today from EUR 400,000, as a test of what the money can carry.
 
