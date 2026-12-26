@@ -37,7 +37,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("target", type=Path)
     p = sub.add_parser("ingest", help="validate and ingest a BQuant bundle (.zip or folder)")
     p.add_argument("root", type=Path)
-    p.add_argument("bundle", type=Path)
+    p.add_argument(
+        "bundle", type=Path, nargs="+", help="the zip or folder; for a split bundle, all its parts"
+    )
     p = sub.add_parser("bundles", help="list ingested and rejected bundles")
     p.add_argument("root", type=Path)
     p = sub.add_parser("gate53", help="run the step 5.3 acceptance test in an empty folder")
@@ -54,6 +56,15 @@ def main(argv: list[str] | None = None) -> int:
         "--tax", type=Path, help="tax file (default: config/tax/greece.yaml of this repository)"
     )
     p.add_argument("--as-of", help="last price date to use (default: latest EURUSD close)")
+    p = sub.add_parser("stock-report", help="step 5.4b stock universe and its checks")
+    p.add_argument("root", type=Path, help="workspace with a stock bundle and an ETF bundle")
+    p.add_argument("out", type=Path, help="new or empty output folder")
+    p.add_argument(
+        "--rules",
+        type=Path,
+        default=REPO_ROOT / "config" / "universe" / "stocks.yaml",
+        help="rules file (default: config/universe/stocks.yaml of this repository)",
+    )
     p = sub.add_parser("backtest", help="step 5.6 backtests of the portfolio file, saved as a run")
     p.add_argument("root", type=Path, help="workspace with an ingested universe bundle")
     p.add_argument(
@@ -103,7 +114,9 @@ def main(argv: list[str] | None = None) -> int:
         from rpp.data.ingest.pipeline import AlreadyIngestedError, ingest_bundle
 
         try:
-            res = ingest_bundle(Workspace(root=args.root.resolve()), args.bundle.resolve())
+            res = ingest_bundle(
+                Workspace(root=args.root.resolve()), *(b.resolve() for b in args.bundle)
+            )
         except AlreadyIngestedError as e:
             print(f"not ingested: {e}", file=sys.stderr)
             return 2
@@ -153,6 +166,14 @@ def main(argv: list[str] | None = None) -> int:
         path = write_report(rep, args.out.resolve(), day, f"workspace {root}")
         print(path.read_text(encoding="utf-8"))
         return 0 if rep.passed else 1
+    elif args.cmd == "stock-report":
+        from rpp.universe.stocks.eligible import load_stock_rules
+        from rpp.universe.stocks.report import build_stock_report, write_stock_report
+
+        ws = Workspace(root=args.root.resolve())
+        stock_rep = build_stock_report(ws, load_stock_rules(args.rules))
+        print(write_stock_report(stock_rep, args.out.resolve()).read_text(encoding="utf-8"))
+        return 0 if stock_rep.passed else 1
     elif args.cmd == "backtest":
         return _backtest(args)
     elif args.cmd == "study":

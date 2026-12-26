@@ -1,0 +1,28 @@
+# Step 5.4b: point-in-time stock lists for the stock part (decisions D-03, D-06, D5-11).
+#
+# MSCI World members are not available on PK's Bloomberg access (check 7, 2026-12-23: "MXWO Index"
+# and "FTASE Index" return an error), so the universe is the union of regional indices. Hong Kong
+# and Singapore are optional: their tickers were not tested in check 7.
+name: stock-universe
+kind: stocks
+start: '2004-09-01'         # prices from here, so traded value exists before the first list
+members_from: '2004-12-31'  # one list per quarter end from here
+end: null                   # null = yesterday
+# Prices are downloaded for companies that were at least this big on some list date. It is half
+# the proposed EUR 2bn floor (D-03), so lower floors can be tested without a new download.
+min_market_cap_eur: 1000000000
+indices:
+- {id: SPX Index, region: north_america, required: true}
+- {id: SPTSX Index, region: north_america, required: true}
+- {id: SXXP Index, region: europe, required: true}
+- {id: ASE Index, region: athens, required: true, keep_all: true}
+- {id: TPX Index, region: japan, required: true}
+- {id: AS51 Index, region: pacific, required: true}
+- {id: HSI Index, region: pacific, required: false}
+- {id: FSSTI Index, region: pacific, required: false}
+max_years_per_query: 10
+max_ids_per_query: 25       # daily series; tested in check 7 (91,300 rows in one second)
+max_ids_per_list_query: 200 # reference data and monthly series
+# A few companies whose accounts are read with different settings, to learn how Bloomberg marks
+# figures as first published. The accounts themselves come in a later, smaller download.
+accounts_probe: [AAPL US Equity, NESN SW Equity, HTO GA Equity, GE US Equity, SIE GY Equity]

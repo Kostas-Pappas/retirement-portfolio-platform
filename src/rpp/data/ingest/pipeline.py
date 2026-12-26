@@ -31,6 +31,12 @@ import pandas as pd
 from rpp.config.models import Workspace
 from rpp.data.bundle import MANIFEST_NAME, Bundle, BundleError, open_bundle, safe_extract_zip
 from rpp.data.ingest.normalize import REBASED_FIELDS, Canonical, IngestRules, normalize
+from rpp.data.ingest.stocks import (
+    STOCKS_KIND,
+    StockThresholds,
+    is_stock_bundle,
+    normalize_stocks,
+)
 from rpp.data.pit.access import INGEST_KIND, load_table
 from rpp.data.validate.issues import Issue, Severity
 from rpp.data.validate.report import report_json, report_markdown
@@ -56,21 +62,29 @@ class IngestResult:
 def ingest_bundle(
     ws: Workspace,
     source: Path,
-    *,
+    *parts: Path,
     rules: IngestRules | None = None,
     thresholds: Thresholds | None = None,
 ) -> IngestResult:
+    """Ingest a bundle zip or folder; ``parts`` are the other zips of a split bundle."""
     rules = rules or IngestRules()
     th = thresholds or Thresholds()
     with tempfile.TemporaryDirectory(prefix="rpp-bundle-") as tmp:
-        root = safe_extract_zip(source, Path(tmp)) if source.is_file() else source
+        root = source
         try:
+            if source.is_file():
+                root = safe_extract_zip(source, Path(tmp), *parts)
+            elif parts:
+                raise BundleError("give either one folder or the zip parts, not both")
             bundle = open_bundle(root)
         except BundleError as e:
             issue = Issue("bundle_integrity", Severity.CRITICAL, str(e))
-            return _publish(ws, None, root.name, None, [issue], rules, th)
+            context = _etf_context(None, None, rules, th, False)
+            return _publish(ws, None, root.name, None, [issue], context)
         _refuse_duplicate(ws, bundle)
         ingested_at = datetime.now(UTC)
+        if is_stock_bundle(bundle):
+            return _ingest_stocks(ws, bundle, StockThresholds(), ingested_at)
         canon, issues = normalize(bundle, rules, ingested_at)
         issues += run_rules(bundle, canon, th)
         if not has_critical(issues):
@@ -79,13 +93,36 @@ def ingest_bundle(
             issues += _align_rebased(ws, canon)
         if not has_critical(issues):
             issues += _revisions(ws, canon, created)
-        return _publish(ws, bundle, bundle.bundle_id, canon, issues, rules, th)
+        ok = not has_critical(issues)
+        context = _etf_context(bundle, canon, rules, th, ok)
+        tables = canon.tables() if ok else None
+        return _publish(ws, bundle, bundle.bundle_id, tables, issues, context)
+
+
+def _ingest_stocks(
+    ws: Workspace, bundle: Bundle, th: StockThresholds, ingested_at: datetime
+) -> IngestResult:
+    tables, issues = normalize_stocks(bundle, th, ingested_at)
+    accepted = bool(tables) and not has_critical(issues)
+    failed = [q for q in bundle.queries if q.status != "ok"]
+    context: dict[str, Any] = {
+        "rules": "values are known from the day after their date; reference data from the download",
+        "thresholds": th.as_json(),
+        "row_counts": {t: len(df) for t, df in tables.items()} if accepted else {},
+        "queries": [  # thousands: only the failed ones are listed
+            {"query_id": q.query_id, "status": q.status, "rows": q.rows, "required": q.required}
+            for q in failed
+        ],
+    }
+    return _publish(
+        ws, bundle, bundle.bundle_id, tables if accepted else None, issues, context, STOCKS_KIND
+    )
 
 
 def ingested_bundles(ws: Workspace) -> list[dict[str, Any]]:
     out = []
     with open_reader(ws) as reader:
-        for kind in (INGEST_KIND, REJECTED_KIND):
+        for kind in (INGEST_KIND, STOCKS_KIND, REJECTED_KIND):
             for r in reader.completed_runs(kind):
                 run_dir = reader.open_completed(r.run_id, verify=False)  # metadata only
                 meta = json.loads((run_dir / MANIFEST_NAME).read_text())
@@ -95,7 +132,7 @@ def ingested_bundles(ws: Workspace) -> list[dict[str, Any]]:
 
 def _refuse_duplicate(ws: Workspace, bundle: Bundle) -> None:
     for b in ingested_bundles(ws):
-        if b["kind"] != INGEST_KIND or b.get("bundle_id") != bundle.bundle_id:
+        if b["kind"] == REJECTED_KIND or b.get("bundle_id") != bundle.bundle_id:
             continue
         if b.get("manifest_sha256") == bundle.manifest_sha256:
             raise AlreadyIngestedError(
@@ -227,38 +264,43 @@ def _revisions(ws: Workspace, canon: Canonical, bundle_created: pd.Timestamp) ->
     return out
 
 
-def _publish(
-    ws: Workspace,
-    bundle: Bundle | None,
-    bundle_id: str,
-    canon: Canonical | None,
-    issues: list[Issue],
-    rules: IngestRules,
-    th: Thresholds,
-) -> IngestResult:
-    accepted = bundle is not None and canon is not None and not has_critical(issues)
-    counts = {t: len(df) for t, df in canon.tables().items()} if canon and accepted else {}
-    context: dict[str, Any] = {
+def _etf_context(
+    bundle: Bundle | None, canon: Canonical | None, rules: IngestRules, th: Thresholds, ok: bool
+) -> dict[str, Any]:
+    return {
         "rules": rules.as_json(),
         "thresholds": th.as_json(),
-        "row_counts": counts,
+        "row_counts": {t: len(df) for t, df in canon.tables().items()} if canon and ok else {},
         "dropped_missing_values": canon.dropped_missing if canon else {},
         "queries": [
             {k: q[k] for k in ("query_id", "status", "rows", "required")}
             for q in (bundle.manifest["queries"] if bundle else [])
         ],
     }
+
+
+def _publish(
+    ws: Workspace,
+    bundle: Bundle | None,
+    bundle_id: str,
+    tables: dict[str, pd.DataFrame] | None,
+    issues: list[Issue],
+    context: dict[str, Any],
+    kind: str = INGEST_KIND,
+) -> IngestResult:
+    """Write the report and, for an accepted bundle (``tables`` given), its tables as one run."""
+    accepted = tables is not None
     rep = report_json(bundle_id, accepted, issues, context)
     store, engine, _ = open_writer(ws)
     try:
-        with store, store.begin(INGEST_KIND if accepted else REJECTED_KIND) as run:
+        with store, store.begin(kind if accepted else REJECTED_KIND) as run:
             run.write_text("dq_report.json", json.dumps(rep, indent=2, default=str))
             run.write_text("dq_report.md", report_markdown(rep))
             if bundle is not None:
                 run.write_bytes("bundle_manifest.json", (bundle.root / MANIFEST_NAME).read_bytes())
-            if accepted:
-                assert bundle is not None and canon is not None
-                for name, df in canon.tables().items():
+            if tables is not None:
+                assert bundle is not None
+                for name, df in tables.items():
                     _write_parquet(df, run.file(f"data/{name}.parquet"))
                 _keep_bundle(ws, bundle)
             run_dir = run.publish(
@@ -267,10 +309,10 @@ def _publish(
                     "manifest_sha256": bundle.manifest_sha256 if bundle else None,
                     "accepted": accepted,
                     "ingested_at": datetime.now(UTC).isoformat(timespec="seconds"),
-                    "row_counts": counts,
+                    "row_counts": context["row_counts"],
                     "issue_counts": rep["counts"],
-                    "rules": rules.as_json(),
-                    "thresholds": th.as_json(),
+                    "rules": context["rules"],
+                    "thresholds": context["thresholds"],
                 }
             )
             run_id = run.run_id

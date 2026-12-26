@@ -1,0 +1,37 @@
+# Step 5.4b: which companies the stock part may hold at each list date (decision D-03).
+min_market_cap_eur: 2000000000   # proposed default, D-03
+# Traded value: the average day must be at least adv_multiple times the largest position. The
+# largest starting position is 20% of EUR 400,000 spread over 10 companies (D-02).
+position_eur: 8000
+adv_multiple: 500
+adv_months: 3                    # full months before the list date
+# No single stocks from emerging markets (D-03): Hong Kong's index also holds Chinese companies.
+exclude_countries:
+  HSI Index: [CN, MO]
+# What a share pays when its prices end while it is an index member (see returns.py). A fall of more
+# than half in the last 13 weeks counts as a total loss, except for these:
+paid_after_collapse:
+- 2942331Q UN Equity   # Bear Stearns: JPMorgan paid USD 10 a share (last price about USD 9)
+- GCL AT Equity        # Gloucester Coal: merged with Yancoal in 2012; much of the fall was a payout
+- 4541 JT Equity       # Nichi-Iko: taken private in 2023 at about the last price
+# Total losses that the rule cannot see, because trading stopped before the price had fallen by half.
+# Found by reading `ended.csv` of the report; read it again after every new download.
+total_loss:
+- KAUP IR Equity       # Kaupthing: taken over by the Icelandic state in October 2008
+- LAIS IR Equity       # Landsbanki: the same week
+- NRK LN Equity        # Northern Rock: nationalised in February 2008, compensation set at nil
+- 2081513D CT Equity   # Sino-Forest: trading stopped in August 2011, delisted, nothing paid
+- AVZ AT Equity        # AVZ Minerals: suspended in May 2022, delisted in 2024
+- SBNY UW Equity       # Signature Bank: closed by its regulator in March 2023
+# One business listed twice under two company names: only the most traded line can be held. `from`
+# is the first day on which both lines are the same business (left out: always).
+same_company:
+- ids: [RIO AT Equity, RIO LN Equity]                          # Rio Tinto
+- ids: [BHP AT Equity, 1986986D LN Equity]                     # BHP
+- ids: [ULVR LN Equity, 1844030D NA Equity, UNAT NA Equity]    # Unilever
+- ids: [REL LN Equity, RENT NA Equity]                         # RELX
+- ids: [CCL UN Equity, CCL LN Equity]                          # Carnival
+- ids: [RDA NA Equity, 1986748D LN Equity]                     # Royal Dutch and Shell
+- ids: [TLS AT Equity, TLSCA AT Equity]                        # Telstra, partly paid shares
+- ids: [TRI CT Equity, TRIL LN Equity]                         # Thomson Reuters
+  from: '2008-04-17'
