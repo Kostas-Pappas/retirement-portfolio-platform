@@ -8,6 +8,7 @@ history for delisted companies), which matters only for the country exclusions a
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,14 @@ OK = "ok"
 
 
 @dataclass(frozen=True)
+class SameCompany:
+    """Lines of one business under different company names, from the day ``start`` on."""
+
+    ids: tuple[str, ...]
+    start: pd.Timestamp | None = None
+
+
+@dataclass(frozen=True)
 class StockRules:
     min_market_cap_eur: float
     position_eur: float
@@ -30,6 +39,8 @@ class StockRules:
     adv_months: int
     exclude_countries: dict[str, tuple[str, ...]] = field(default_factory=dict)
     paid_after_collapse: tuple[str, ...] = ()
+    total_loss: tuple[str, ...] = ()
+    same_company: tuple[SameCompany, ...] = ()
 
     @property
     def min_traded_value_eur(self) -> float:
@@ -40,7 +51,18 @@ def load_stock_rules(path: Path) -> StockRules:
     d: dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8"))
     exclude = {k: tuple(v) for k, v in (d.pop("exclude_countries", None) or {}).items()}
     paid = tuple(d.pop("paid_after_collapse", None) or ())
-    rules = StockRules(**d, exclude_countries=exclude, paid_after_collapse=paid)
+    lost = tuple(d.pop("total_loss", None) or ())
+    same = tuple(
+        SameCompany(tuple(x["ids"]), pd.Timestamp(x["from"]) if x.get("from") else None)
+        for x in d.pop("same_company", None) or ()
+    )
+    rules = StockRules(**d, exclude_countries=exclude, paid_after_collapse=paid,
+                       total_loss=lost, same_company=same)  # fmt: skip
+    if both := set(paid) & set(lost):
+        raise ValueError(f"{path}: paid out and a total loss at the same time: {sorted(both)}")
+    listed = [i for s in same for i in s.ids]
+    if len(set(listed)) != len(listed) or any(len(s.ids) < 2 for s in same):
+        raise ValueError(f"{path}: same_company needs two or more ids each, and an id only once")
     if min(rules.min_market_cap_eur, rules.position_eur, rules.adv_multiple) < 0:
         raise ValueError(f"{path}: floors cannot be negative")
     if rules.adv_months < 1:
@@ -49,12 +71,17 @@ def load_stock_rules(path: Path) -> StockRules:
 
 
 def load_stock_tables(ws: Workspace) -> dict[str, pd.DataFrame]:
-    """The tables of the newest accepted stock bundle."""
+    """The tables of the stock bundle downloaded last, whatever the order of loading."""
     with open_reader(ws) as reader:
         runs = [r.run_id for r in reader.completed_runs(STOCKS_KIND)]
         if not runs:
             raise LookupError("no stock bundle in this workspace: run rpp ingest first")
-        folder = reader.open_completed(max(runs))
+
+        def downloaded(run_id: str) -> tuple[pd.Timestamp, str]:
+            data = reader.open_completed(run_id, verify=False) / "data" / "reference.parquet"
+            return pd.read_parquet(data, columns=["available_at"])["available_at"].max(), run_id
+
+        folder = reader.open_completed(max(runs, key=downloaded))
     return {p.stem: pd.read_parquet(p) for p in sorted((folder / "data").glob("*.parquet"))}
 
 
@@ -111,15 +138,20 @@ def eligible(tables: dict[str, pd.DataFrame], rules: StockRules) -> pd.DataFrame
     leave_out(m["traded_value_eur"] < rules.min_traded_value_eur, "too little traded")
     leave_out(~m["id"].isin(set(tables["weekly"]["id"])), "no prices")
     m["status"] = status
-    m["status"] = m["status"].mask(_second_listing(m), "second share class")
+    m["status"] = m["status"].mask(_second_listing(m, rules.same_company), "second share class")
     return m.sort_values(["list_date", "id"]).reset_index(drop=True)
 
 
-def _second_listing(m: pd.DataFrame) -> pd.Series:
+def _second_listing(m: pd.DataFrame, same: Iterable[SameCompany] = ()) -> pd.Series:
     """Share classes and second listings of a company already in the list, less traded."""
     company = m["id"].copy()
     if "fundamental_ticker" in m.columns:
         company = m["fundamental_ticker"].fillna(company)
+    for s in same:
+        one = m["id"].isin(s.ids)
+        if s.start is not None:
+            one &= m["list_date"] >= s.start
+        company = company.mask(one, s.ids[0])
     ok = m[m["status"].eq(OK)].assign(company=company)
     ok = ok.sort_values(["traded_value_eur", "id"], ascending=[False, True], kind="stable")
     second = ok.duplicated(["list_date", "company"])

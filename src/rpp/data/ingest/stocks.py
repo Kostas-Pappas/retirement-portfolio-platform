@@ -18,6 +18,7 @@ A bundle covers its whole history, so the newest one is used on its own; bundles
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any
@@ -30,7 +31,6 @@ from rpp.data.validate.issues import Issue, Severity
 
 STOCKS_KIND = "ingest-stocks"
 SECTOR_FIELDS = ("gics_sector_name", "bics_level_1_sector_name", "industry_sector")
-MINOR_UNITS = {"GBP": 100.0}  # GBp: prices in pence, exchange rate in pounds
 
 
 @dataclass(frozen=True)
@@ -43,6 +43,7 @@ class StockThresholds:
     max_week_move: float = 1.0  # absolute log return of one week (x 2.7) to look at
     dividend_range: tuple[float, float] = (-0.02, 0.30)  # total minus price return in one week
     max_bad_share: float = 0.01  # companies with impossible prices before the bundle is blocked
+    max_without_data: float = 0.01  # downloaded companies without any price, return or size
     max_examples: int = 8
 
     def as_json(self) -> dict[str, Any]:
@@ -274,13 +275,15 @@ def _fx(f: pd.DataFrame) -> pd.DataFrame:
 # ---- checks --------------------------------------------------------------------------------
 
 
-def coverage(members: pd.DataFrame, weekly: pd.DataFrame, near_days: int) -> pd.DataFrame:
-    """Share of each list whose companies have a weekly value near the list date.
+def coverage(
+    members: pd.DataFrame, weekly: pd.DataFrame, chosen_ids: Collection[str], near_days: int
+) -> pd.DataFrame:
+    """Share of each list whose companies have a weekly return and price near the list date.
 
     Only companies the downloader chose count: the others were too small on every list date.
     """
-    chosen = members[members["id"].isin(set(weekly["id"]))].sort_values("list_date")
-    w = weekly[["id", "date"]].sort_values("date")
+    chosen = members[members["id"].isin(chosen_ids)].sort_values("list_date")
+    w = weekly.loc[weekly["px"].notna(), ["id", "date"]].sort_values("date")
     m = pd.merge_asof(chosen, w, left_on="list_date", right_on="date", by="id",
                       direction="nearest", tolerance=pd.Timedelta(days=near_days))  # fmt: skip
     g = m.assign(ok=m["date"].notna()).groupby(["index", "list_date"])["ok"]
@@ -308,7 +311,18 @@ def check_stocks(
             out.append(Issue("list_size_jump", Severity.WARNING, f"the number of members changed "
                              f"by {x:.0%} to {n[d]}", id=ix["id"],
                              value_date=str(d.date())))  # fmt: skip
-    cov = coverage(t["members"], t["weekly"], th.near_days)
+    # What the downloader asked for, not what came back: a failed query must not hide itself.
+    chosen = {i for q in bundle.queries if q.dataset == "reference" for i in q.ids}
+    for what, table, col in (("return", "weekly", "tr"), ("price", "weekly", "px"),
+                             ("market value", "monthly", "market_cap_eur")):  # fmt: skip
+        gone = sorted(chosen - set(t[table].loc[t[table][col].notna(), "id"]))
+        if gone:
+            sev = Severity.CRITICAL if len(gone) > th.max_without_data * len(chosen) else (
+                Severity.WARNING)  # fmt: skip
+            out.append(Issue("companies_without_data", sev, f"no {what} at all for {len(gone)} of "
+                             f"{len(chosen)} downloaded companies: {gone[: th.max_examples]}",
+                             count=len(gone)))  # fmt: skip
+    cov = coverage(t["members"], t["weekly"], chosen, th.near_days)
     for r in cov[cov["covered"] < th.min_covered].itertuples(index=False):
         sev = Severity.CRITICAL if r.covered < th.min_covered_critical else Severity.WARNING
         out.append(Issue("members_without_prices", sev, f"only {r.covered:.1%} of {r.n} companies "

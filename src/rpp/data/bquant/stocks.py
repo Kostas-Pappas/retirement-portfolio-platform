@@ -49,7 +49,7 @@ from rpp.data.bquant.downloader import (
 )
 from rpp.data.bundle import FORMAT, FORMAT_VERSION, MANIFEST_NAME, RAW_DIR, sha256_file
 
-STOCKS_DOWNLOADER_VERSION = "1.0.0"
+STOCKS_DOWNLOADER_VERSION = "1.0.1"
 KIND = "stocks"
 PROGRESS = "progress.jsonl"
 RESUME_DAYS = 3
@@ -150,6 +150,10 @@ class StockSpec:
         }
 
 
+class NoMembers(RuntimeError):
+    """Bloomberg answered with an empty list (a holiday): asking again does not help."""
+
+
 def _quoted(ids: Iterable[str]) -> str:
     return "[" + ",".join(f"'{i}'" for i in ids) + "]"
 
@@ -198,6 +202,7 @@ class _Session:
                 except json.JSONDecodeError:
                     continue  # the line being written when the session stopped
                 if r["status"] == "ok" and (self.work / r["file"]).is_file():
+                    self._drop_parts(r["query_id"])
                     self.records[r["query_id"]] = r
 
     def query(
@@ -222,7 +227,7 @@ class _Session:
                 return [rec]
             except Exception as e:
                 rec.update(status="error", error=f"{type(e).__name__}: {str(e)[:500]}")
-                if attempt < ATTEMPTS and len(ids) == 1 and final:
+                if attempt < ATTEMPTS and len(ids) == 1 and not isinstance(e, NoMembers):
                     time.sleep(self.pause * attempt)
                 elif attempt < ATTEMPTS and len(ids) > 1 and attempt == 1:
                     time.sleep(self.pause)
@@ -251,7 +256,7 @@ class _Session:
             raise RuntimeError(f"expected 1 response item, got {len(resp)}")
         df = _parquet_safe(resp[0].df())
         if rec["dataset"] == "members" and df.empty:
-            raise RuntimeError("no members on this date")
+            raise NoMembers("no members on this date")
         value = str(resp[0].name)
         rec["rows_received"] = len(df)
         if how is not None:
@@ -266,11 +271,15 @@ class _Session:
             status="ok", file=rel, sha256=sha256_file(self.work / rel), rows=len(df),
             columns=[str(c) for c in df.columns], response_name=value, error=None,
         )  # fmt: skip
-        # Parts left from an earlier, interrupted attempt would repeat these rows.
-        for q in [q for q in self.records if q.startswith(rec["query_id"] + "-")]:
-            del self.records[q]
+        self._drop_parts(rec["query_id"])
         self.failures = 0
         self._keep(rec)
+
+    def _drop_parts(self, qid: str) -> None:
+        """Forget the parts of a query that was split first and answered whole later: they would
+        repeat its rows."""
+        for q in [q for q in self.records if q.startswith(qid + "-")]:
+            del self.records[q]
 
     def _keep(self, rec: dict[str, Any]) -> None:
         rec["completed_at"] = _utc()
