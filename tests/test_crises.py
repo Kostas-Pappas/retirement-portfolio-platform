@@ -30,7 +30,7 @@ from rpp.research.crises import (
 )
 from rpp.research.sleeves import Market, build_market
 from rpp.research.study import study_kind
-from rpp.scenarios.paths import YEAR, PathCase, World, change
+from rpp.scenarios.paths import YEAR, PathCase, World, change, own_spread
 from rpp.scenarios.shocks import Bond, Shares, Shock, betas
 
 REPO = Path(__file__).resolve().parents[1]
@@ -264,6 +264,30 @@ def test_paths_change_what_they_say(market: Market) -> None:
     drift = own(c).mean(0) - own(w).mean(0)
     assert np.abs(drift).max() < 4 * own(w).std(0).max() * np.sqrt(0.3 / len(own(w)))
     assert n == len(c.ret)
+
+
+def test_own_spread_counts_only_weeks_on_a_list(market: Market) -> None:
+    p, m = market.panel, market
+    start, week = int(p.list_week[0]), int(p.list_week[2])
+    k = int(np.flatnonzero(p.live[start + 1 :].all(0) & p.keep.all(0))[0])
+    keep = p.keep.copy()
+    keep[:2, k] = False  # joins with the third list
+    late = replace(p, keep=keep)
+    avg, sd = own_spread(late, p.ret, m.index, start, 26)
+    own = (p.ret[:, k] - m.index)[week + 1 :]
+    assert (avg[k], sd[k]) == pytest.approx((own.mean(), own.std(ddof=1)))
+
+    jump = p.ret.copy()
+    jump[week - 1, k] = 400.0  # before it joined
+    assert own_spread(late, jump, m.index, start, 26)[1][k] == sd[k]
+    assert own_spread(p, jump, m.index, start, 26)[1][k] > 10
+
+    keep[2:, k] = False  # never listed: the median company
+    avg, never = own_spread(replace(p, keep=keep), p.ret, m.index, start, 26)
+    others = np.delete(never, k)
+    assert avg[k] == 0 and others.min() < never[k] < others.max()
+    with pytest.raises(ValueError, match="no company"):
+        own_spread(p, p.ret, m.index, start, 10_000)
 
 
 def test_nothing_changes_without_a_change(market: Market) -> None:
