@@ -230,6 +230,35 @@ def test_one_sleeve_by_hand(panel: StockPanel, by_size: bool) -> None:
         assert got.wealth[:, s] == pytest.approx(_by_hand(panel, picks[:, s], etf, w, pol, 1.5))
 
 
+def test_an_ended_share_is_turned_into_cash_without_a_fee(panel: StockPanel) -> None:
+    bid = panel.ids.index("S0")
+    over = int(np.argmax(panel.list_week >= 130))  # the first list after the takeover
+    picks = np.tile(np.array([panel.ids.index(f"S{i}") for i in (10, 11, 12)] + [bid]),
+                    (len(panel.list_week), 1, 1)).astype(np.int32)  # fmt: skip
+    picks[over:, 0, 3] = panel.ids.index("S13")
+    pol, w, etf = Policy(0.2, min_trade_eur=500), np.array([0.7, 0.3]), _etf(panel)
+    assert not panel.trades[over, bid] and panel.trades[over - 1, bid]
+    got = simulate(panel, 0, picks, etf, w, pol, _costs(panel), 4e5).wealth[:, 0]
+    assert got == pytest.approx(_by_hand(panel, picks[:, 0], etf, w, pol, 1.0))
+    sold = replace(panel, trades=np.ones_like(panel.trades))
+    fee = simulate(sold, 0, picks, etf, w, pol, _costs(panel), 4e5).wealth[:, 0]
+    k = int(panel.list_week[over] - panel.list_week[0])
+    assert (fee[:k] == got[:k]).all() and fee[k] < got[k]
+
+
+def test_a_missing_market_value_is_the_last_known_one() -> None:
+    t = _companies()
+    mine = t["monthly"]["id"].eq("S10")
+    month = t["monthly"]["month"]
+    t["monthly"].loc[mine & (month >= "2022-01-01"), "market_cap_eur"] = 50e9
+    gap = (month >= "2021-01-01") & (month < "2022-01-01")
+    t["monthly"].loc[mine & gap, "market_cap_eur"] = np.nan
+    p = _panel(t)
+    size = pd.Series(p.size[:, p.ids.index("S10")], p.weeks[p.list_week])
+    assert (size[:"2022-01-15"] == 12e9).all()
+    assert (size["2022-03-01":] == 50e9).all()
+
+
 def test_drifting_companies_keep_their_proportions(panel: StockPanel) -> None:
     picks = draw(panel, 0, 5, 6, 0.0, [4])
     free = _costs(panel, 0.0)
