@@ -128,12 +128,12 @@ def read_windows(raw: Sequence[Mapping[str, Any]]) -> list[Window]:
 
 
 def study_kind(path: Path) -> str:
-    """``mixes``, ``methods`` or ``overlays``: the field ``kind``. The files of step 5.7 were
-    fixed before it existed: there, the section that only this kind has."""
+    """``mixes``, ``methods``, ``overlays`` or ``sleeves``: the field ``kind``. The files of
+    step 5.7 were fixed before it existed: there, the section that only this kind has."""
     raw: dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8"))
     sections = {"bond_mixes": "mixes", "methods": "methods", "volatility_target": "overlays"}
     kind = raw.get("kind") or next((k for s, k in sections.items() if s in raw), None)
-    if kind not in sections.values():
+    if kind not in {*sections.values(), "sleeves"}:
         raise ValueError(f"{path.name}: unknown kind of study {kind!r}")
     return str(kind)
 
