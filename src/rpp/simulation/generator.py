@@ -79,6 +79,7 @@ class Markets:
     growth: Mapping[str, Floats]
     prices: Floats
     rates: Mapping[str, Floats] = field(default_factory=dict)  # yearly, at the end of each month
+    scale: Floats = field(default_factory=lambda: np.ones(1))  # of volatility, for each path
 
 
 def for_case(m: Method, case: Case) -> Method:
@@ -287,7 +288,7 @@ def simulate(
             seen[:, t] = y
         growth[k] = np.maximum(1 + ret, 0.5)
         rates[k] = seen
-    return Markets(growth, prices, rates)
+    return Markets(growth, prices, rates, np.broadcast_to(case.volatility * wide, (paths,)))
 
 
 def bond_lift(a: Assumptions, middle: Case, s: Surprises) -> dict[str, Floats]:

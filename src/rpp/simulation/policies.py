@@ -58,6 +58,7 @@ class Charges:
     drag: Mapping[str, float]  # a year: dividend tax inside the fund or on the shares, fund cost
     trade: Mapping[str, float]  # share of the amount traded
     gains_tax: Mapping[str, float]
+    later: tuple[int, Mapping[str, float]] | None = None  # other tax rates after so many months
 
 
 def follow(plan: Plan, growth: Mapping[str, Floats], c: Charges) -> Floats:
@@ -70,12 +71,15 @@ def follow(plan: Plan, growth: Mapping[str, Floats], c: Charges) -> Floats:
     paths, months, n = g.shape
     trade = np.array([c.trade[k] for k in names])
     tax = np.array([c.gains_tax.get(k, 0.0) for k in names])
+    taxed = tax.any() or (c.later is not None and any(c.later[1].values()))
     weights = plan.weights(months // QUARTER)
     out = np.empty((paths, months + 1))
     out[:, 0] = 1.0
     held: Floats = np.broadcast_to(weights[0] * (1 - trade), (paths, n)).copy()
     paid_for: Floats = np.broadcast_to(weights[0], (paths, n)).copy()
     for t in range(months):
+        if c.later and t == c.later[0]:
+            tax = np.array([c.later[1].get(k, 0.0) for k in names])
         held = held * g[:, t]
         total = held.sum(1)
         out[:, t + 1] = total
@@ -85,7 +89,7 @@ def follow(plan: Plan, growth: Mapping[str, Floats], c: Charges) -> Floats:
             continue
         order = weights[(t + 1) // QUARTER] * total[:, None] - held
         cost = np.abs(order) @ trade
-        if tax.any():
+        if taxed:
             sold = np.maximum(-order, 0)
             part = np.divide(sold, held, out=np.zeros_like(sold), where=held > 0)
             cost = cost + np.maximum(sold - part * paid_for, 0) @ tax
@@ -94,8 +98,13 @@ def follow(plan: Plan, growth: Mapping[str, Floats], c: Charges) -> Floats:
     return out
 
 
-def stock_growth(world: Floats, noise: Floats, alpha: float, tracking_error: float) -> Floats:
-    """The world index plus a gap of its own: no extra return on average except ``alpha``."""
+def stock_growth(
+    world: Floats, noise: Floats, alpha: float, tracking_error: float | Floats
+) -> Floats:
+    """The world index plus a gap of its own: no extra return on average except ``alpha``.
+
+    ``tracking_error``: one figure, or one for each path as a column.
+    """
     gap = np.maximum(tracking_error / np.sqrt(12) * noise, -0.9)
     out: Floats = world * (1 + gap) * (1 + alpha) ** (1 / 12)
     return out

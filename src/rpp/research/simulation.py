@@ -63,7 +63,7 @@ FACTOR_BLOCKS = {
     "bonds_us_hedged": "FI_UST_EURH", "gold": "RA_GOLD",
 }  # fmt: skip
 WORLD = "EQ_GLOBAL"
-PASS, FAIL, OPEN = "pass", "fail", "inconclusive"
+PASS, FAIL, OPEN, WEAK = "pass", "fail", "inconclusive", "not robust"
 Say = Callable[[str], None]
 
 
@@ -75,6 +75,8 @@ class SimulationStudy:
     years: tuple[int, ...]
     seed: int
     main_method: str
+    second_method: str
+    confirm_companies: int
     middle_case: str
     hurdle_eur: float
     draws: int
@@ -107,10 +109,13 @@ class SimulationStudy:
         return next(p for p in self.portfolios if p.id == pid)
 
     def charges(self, scenario: str) -> Charges:
+        def rates(t: Mapping[str, float]) -> dict[str, float]:
+            own = {STOCKS: t.get("stocks", 0.0), "gold": t.get("gold", 0.0)}
+            return dict.fromkeys(FUNDS, t.get("funds", 0.0)) | own
+
         t = self.taxes[scenario]
-        rates = dict.fromkeys(FUNDS, t.get("funds", 0.0))
-        rates |= {STOCKS: t.get("stocks", 0.0), "gold": t.get("gold", 0.0)}
-        return Charges(self.drag, self.trade, rates)
+        later = (12 * int(t["years"]), rates(self.taxes[self.main_tax])) if "years" in t else None
+        return Charges(self.drag, self.trade, rates(t), later)
 
     @property
     def main_tax(self) -> str:
@@ -141,14 +146,15 @@ def load_simulation(path: Path) -> SimulationStudy:
     d: dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8"))
     plans = []
     for p in d["portfolios"]:
-        ends = [_weights(p, float(p[k]), d["shares"], d["bonds"])
+        ends = [_weights(p, float(p[k]), d["shares"], p.get("bonds", d["bonds"]))
                 for k in ("shares", "shares_end") if k in p]  # fmt: skip
         plans.append(Plan(p["id"], p["label"], p["group"], ends[0], ends[1] if ends[1:] else None))
     s = d["stocks"]
     study = SimulationStudy(
         id=str(d["id"]), assumptions=(path.parent / d["assumptions"]).resolve(),
         paths=int(d["paths"]), years=tuple(d["years"]), seed=int(d["seed"]),
-        main_method=d["main_method"], middle_case=d["middle_case"],
+        main_method=d["main_method"], second_method=d["second_method"],
+        confirm_companies=int(d["confirm_companies"]), middle_case=d["middle_case"],
         hurdle_eur=float(d["hurdle_eur"]), draws=int(d["interval"]["draws"]),
         interval_seed=int(d["interval"]["seed"]),
         methods={m["id"]: _method(m) for m in d["methods"]},
@@ -162,8 +168,10 @@ def load_simulation(path: Path) -> SimulationStudy:
     )  # fmt: skip
     if len({p.id for p in study.portfolios}) < len(study.portfolios):
         raise ValueError("portfolio ids must differ")
-    if study.main_method not in study.methods or 0.0 not in study.extra_return:
-        raise ValueError("the main method and an extra return of zero are needed")
+    if not {study.main_method, study.second_method} <= {*study.methods}:
+        raise ValueError("the main and the second method must be among the methods")
+    if 0.0 not in study.extra_return or study.confirm_companies not in study.tracking_error:
+        raise ValueError("an extra return of zero and the size to be confirmed are needed")
     study.plan(CONTROL)
     return study
 
@@ -229,7 +237,9 @@ class Setting:
         return figures(v, self.markets.prices, self.capital, self.study.years)
 
     def stocks(self, extra: float, error: float, base: str = "world") -> Floats:
-        return stock_growth(self.growth[base], self.noise, extra, error)
+        """The gap moves with the volatility of the case and of each path."""
+        size = error * self.markets.scale[:, None]
+        return stock_growth(self.growth[base], self.noise, extra, size)
 
 
 def _setting(
@@ -264,7 +274,7 @@ def with_stocks(p: Plan, share: float) -> Plan:
 
 def matched(study: SimulationStudy, a: Assumptions, share: float, error: float) -> Plan:
     """P0-RM: shares and bonds split as in P0, with as much expected volatility as P0 with the
-    individual shares."""
+    individual shares. All volatilities move together, so one split serves every path."""
     p0 = study.plan(CONTROL)
     parts = ("world", "emerging")
     s0 = sum(p0.start[k] for k in parts)
@@ -468,10 +478,12 @@ def run_simulation(
             run.rows["portfolios"] += [keys | r for r in run.compare(s, plans)]
             if case.id == middle.id:
                 _past(run, s, m.id)
-            # Individual shares. The other methods only show 20 companies without extra return.
-            full = m.id == main
-            sizes = study.tracking_error if full else {20: study.tracking_error[20]}
-            extras = study.extra_return if full else (0.0,)
+            # Individual shares. Next to the main method, the second one confirms one number of
+            # companies in the regional cases; for the rest it is that number without extra return.
+            full, one = m.id == main, study.confirm_companies
+            confirms = m.id == study.second_method and case.regional
+            sizes = study.tracking_error if full else {one: study.tracking_error[one]}
+            extras = study.extra_return if full or confirms else (0.0,)
             rm = {(w, n): s.figures(matched(study, a, w, e))[end]
                   for w in study.stock_shares for n, e in sizes.items()}  # fmt: skip
             for n, e in sizes.items():
@@ -480,28 +492,43 @@ def run_simulation(
                     todo = [({"stock_share": w, "companies": n, "extra_return": extra},
                              with_stocks(p0, w), g) for w in study.stock_shares]  # fmt: skip
                     for r in run.compare(s, todo, rm=rm):
-                        r["verdict"] = (
-                            verdict(r, study.hurdle_eur) if full and case.regional else ""
-                        )
+                        judge = case.regional and (full or confirms)
+                        r["verdict"] = verdict(r, study.hurdle_eur) if judge else ""
                         run.rows["stocks"].append(keys | r)
             if full and case.id == middle.id:
                 _extras(run, s)
             say(f"{m.id}, {case.id} done")
     _sensitivities(run, say)
     t = {k: pd.DataFrame(v) for k, v in run.rows.items()}
+    t["stocks"] = confirmed(study, t["stocks"])
     t["needed"] = _needed(study, t["stocks"], a)
     return SimulationReport(study, a, x.capital_eur, t)
 
 
-def _some(run: _Run, s: Setting) -> list[tuple[dict[str, Any], Plan, Floats | None]]:
+def confirmed(study: SimulationStudy, d: pd.DataFrame) -> pd.DataFrame:
+    """A pass of the main method that the second one does not give is not robust."""
+    keys = ["case", "stock_share", "companies", "extra_return"]
+    second = d[(d["method"] == study.second_method) & (d["verdict"] != "")]
+    other = second.set_index(keys)["verdict"].to_dict()
+    out = d.copy()
+    out["verdict"] = [
+        WEAK if v == PASS and m == study.main_method and other.get(tuple(k), PASS) != PASS else v
+        for v, m, k in zip(d["verdict"], d["method"], d[keys].itertuples(index=False), strict=True)
+    ]
+    return out
+
+
+def _some(
+    run: _Run, s: Setting, wider: float = 1.0
+) -> list[tuple[dict[str, Any], Plan, Floats | None]]:
     """P0, the ends of the range, one glide path, and 20% in 20 companies."""
     study = run.study
     out: list[tuple[dict[str, Any], Plan, Floats | None]] = [
         ({"portfolio": p}, study.plan(p), None) for p in (CONTROL, "S50", "S90", "G72-40", "AU10")
     ]
     share = max(study.stock_shares)
-    own = s.stocks(0.0, study.tracking_error[20])
-    label = {"portfolio": f"{share:.0%} in 20 companies"}
+    own = s.stocks(0.0, study.tracking_error[study.confirm_companies] * wider)
+    label = {"portfolio": f"{share:.0%} in {study.confirm_companies} companies"}
     return [*out, (label, with_stocks(study.plan(CONTROL), share), own)]
 
 
@@ -537,8 +564,9 @@ def _sensitivities(run: _Run, say: Say) -> None:
         if own := {k: float(v) for k, v in d.items() if k in a.uncertainty and k != "volatility"}:
             b = replace(a, uncertainty={**a.uncertainty, **own})
         s, _ = run.setting(m, case, b, d.get("seed"), bool(d.get("uncertain", True)))
+        wider = float(d.get("tracking_error", 1.0))
         keys = {"sensitivity": d["id"], "label": d["label"]}
-        run.rows["sensitivities"] += [keys | r for r in run.compare(s, _some(run, s))]
+        run.rows["sensitivities"] += [keys | r for r in run.compare(s, _some(run, s, wider))]
         say(f"sensitivity {d['id']} done")
 
 
@@ -580,6 +608,16 @@ def _pivot(d: pd.DataFrame, index: Sequence[str], column: str, value: str, spec:
     return table(p, {c: "" if c in index else spec for c in p.columns})
 
 
+def _pair(a: pd.DataFrame, b: pd.DataFrame, value: str, spec: str) -> str:
+    """Portfolios by case, two methods in each cell."""
+    x, y = (d.pivot(index="portfolio", columns="case", values=value) for d in (a, b))
+    cases, rows = a["case"].unique(), a["portfolio"].unique()
+    out = pd.DataFrame({"portfolio": rows})
+    for c in cases:
+        out[c] = [f"{x.loc[p, c]:{spec}} / {y.loc[p, c]:{spec}}" for p in rows]
+    return table(out, dict.fromkeys(out, ""))
+
+
 def _markdown(rep: SimulationReport, source: str) -> str:
     s, t, a = rep.study, rep.tables, rep.assumptions
     y = max(s.years)
@@ -587,6 +625,9 @@ def _markdown(rep: SimulationReport, source: str) -> str:
     port, stock, checks = t["portfolios"], t["stocks"], t["checks"]
     main = port[port["method"] == s.main_method]
     mid = main[main["case"] == s.middle_case]
+    second = port[port["method"] == s.second_method]
+    mid2 = second[second["case"] == s.middle_case]
+    both = f"{s.main_method} / {s.second_method}"
     failed = checks[~checks["result"]]
     regional = [c.id for c in a.cases.values() if c.regional]
     own = {f"{end}_p5": ",.0f", f"{end}_p10": ",.0f", f"{end}_p50": ",.0f", f"{end}_p90": ",.0f",
@@ -598,9 +639,11 @@ def _markdown(rep: SimulationReport, source: str) -> str:
     gap = {"median_gain": ",.0f", "median_gain_low": ",.0f", "median_gain_high": ",.0f",
            "p5_gain": ",.0f", "p5_gain_low": ",.0f", "p5_gain_high": ",.0f"}  # fmt: skip
     judged = stock[(stock["method"] == s.main_method) & stock["case"].isin(regional)]
-    zero = stock[(stock["extra_return"] == 0) & (stock["companies"] == 20)]
+    zero = stock[(stock["extra_return"] == 0) & (stock["companies"] == s.confirm_companies)]
     counts = judged.groupby(["case", "extra_return", "verdict"]).size().unstack(fill_value=0)
-    counts = counts.reindex(columns=[PASS, OPEN, FAIL], fill_value=0).reset_index()
+    counts = counts.reindex(columns=[PASS, WEAK, OPEN, FAIL], fill_value=0).reset_index()
+    proof = stock[(stock["method"] == s.second_method) & (stock["verdict"] != "")]
+    dollar = np.sqrt(sum(a.uncertainty[k] ** 2 for k in ("shares_common", "shares_regional", FX)))
     past = t["past"].pivot(index="year", columns="method", values="place").reset_index()
     past.insert(1, "real_return", t["past"].drop_duplicates("year")["real_return"].to_numpy())
     past.columns = pd.Index([str(c) for c in past.columns])
@@ -615,18 +658,25 @@ def _markdown(rep: SimulationReport, source: str) -> str:
         "one, not the expected result. Shares do not make up for lasting inflation in any case.",
         "- The chances are those of the assumptions, not of the world. The four extra scenarios "
         "have no probability.",
+        f"- The averages are not known: for US shares in EUR by {dollar:.1f} points a year, the "
+        "doubt about the dollar included. The stressed correlations are no crisis test: falls are "
+        "no deeper than with normal surprises.",
         f"- Checks: {len(checks) - len(failed)} of {len(checks)} pass.",
         "", f"## All portfolios: {s.main_method}, {s.middle_case}", "",
         table(mid, {"portfolio": "", "label": "", **own}),
+        "", f"### The same with {s.second_method}", "",
+        table(mid2, {"portfolio": "", "label": "", **own}),
         "", "Earlier years:", "", table(mid, {"portfolio": "", **early}),
         "", "Gap to P0 on the same paths, with 90% intervals (randomness of the paths only):", "",
         table(mid[mid["portfolio"] != CONTROL], {"portfolio": "", **gap, "behind_p0": ".0%"}),
-        "", f"## Middle real wealth after {y} years, by case", "",
-        _pivot(main, ["portfolio"], "case", f"{end}_p50", ",.0f"),
-        "", f"## 5th percentile after {y} years, by case", "",
-        _pivot(main, ["portfolio"], "case", f"{end}_p5", ",.0f"),
-        "", "## Chance of less than the start in real terms, by case", "",
-        _pivot(main, ["portfolio"], "case", f"{end}_loss", ".0%"),
+        "", f"### The same with {s.second_method}", "",
+        table(mid2[mid2["portfolio"] != CONTROL], {"portfolio": "", **gap, "behind_p0": ".0%"}),
+        "", f"## Middle real wealth after {y} years, by case ({both})", "",
+        _pair(main, second, f"{end}_p50", ",.0f"),
+        "", f"## 5th percentile after {y} years, by case ({both})", "",
+        _pair(main, second, f"{end}_p5", ",.0f"),
+        "", f"## Chance of less than the start in real terms, by case ({both})", "",
+        _pair(main, second, f"{end}_loss", ".0%"),
         "", f"## 5th percentile by method, {s.middle_case}", "",
         _pivot(port[port["case"] == s.middle_case], ["portfolio"], "method", f"{end}_p5", ",.0f"),
         "", "## Largest fall, 5th percentile, by method", "",
@@ -635,19 +685,25 @@ def _markdown(rep: SimulationReport, source: str) -> str:
         f"Rule D5-19 (b): lower end of the interval of the median gain at least EUR "
         f"{s.hurdle_eur:,.0f}, and that of the 5th percentile not below 0. Number of the "
         f"{len(s.stock_shares) * len(s.tracking_error)} combinations of share and companies:", "",
-        table(counts, {"case": "", "extra_return": "+.0%", PASS: "", OPEN: "", FAIL: ""}),
+        table(counts, {"case": "", "extra_return": "+.0%", PASS: "", WEAK: "", OPEN: "", FAIL: ""}),
+        "", "**The verdict on a stock share is the one at zero extra return.** The other rows "
+        f"show what would be needed. Not robust: a pass that {s.second_method} does not confirm "
+        f"(checked for {s.confirm_companies} companies only).",
         "", f"### Gain or loss for each extra return, {s.middle_case}", "",
         table(judged[judged["case"] == s.middle_case],
               {"stock_share": ".0%", "companies": "", "extra_return": "+.0%", **gap,
                "median_gain_rm": ",.0f", "p5_gain_rm": ",.0f", "behind_p0": ".0%", "verdict": ""}),
+        "", f"### {s.confirm_companies} companies with {s.second_method}", "",
+        table(proof, {"case": "", "stock_share": ".0%", "extra_return": "+.0%", **gap,
+                      "verdict": ""}),
         "", "### Extra return needed a year, before costs", "",
         "Empty: not reached between the smallest and largest one tested.", "",
         table(t["needed"], {"case": "", "stock_share": ".0%", "companies": "",
               "median_equal": ".2%", "median_hurdle": ".2%", "p5_equal": ".2%",
               "p5_equal_rm": ".2%", "lowest_tested_pass": "+.0%"}),
-        "", "### No extra return, 20 companies: median gain by method and case", "",
+        "", f"### No extra return, {s.confirm_companies} companies: median gain", "",
         _pivot(zero, ["method", "stock_share"], "case", "median_gain", ",.0f"),
-        "", "### No extra return, 20 companies: 5th percentile gain by method and case", "",
+        "", f"### No extra return, {s.confirm_companies} companies: 5th percentile gain", "",
         _pivot(zero, ["method", "stock_share"], "case", "p5_gain", ",.0f"),
         "", "## Taxes", "", "Wealth as if all were sold at the end.", "",
         table(t["taxes"], {"tax": "", "portfolio": "", f"{end}_p5": ",.0f", f"{end}_p50": ",.0f",

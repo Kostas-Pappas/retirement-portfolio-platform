@@ -14,7 +14,9 @@ from rpp.research.simulation import (
     FAIL,
     OPEN,
     PASS,
+    WEAK,
     SimulationStudy,
+    confirmed,
     load_simulation,
     matched,
     run_simulation,
@@ -189,6 +191,44 @@ def test_shares_without_extra_return_earn_the_index_on_average() -> None:
         assert (r / world).std() * 12**0.5 == pytest.approx(0.09, abs=1e-3)
 
 
+def test_the_gap_of_the_shares_moves_with_volatility() -> None:
+    s = draw(GAUSS, MIDDLE.correlation, A.order, 500, 60, 5)
+    lift = dict.fromkeys(("bonds_eur", "bonds_us_hedged"), np.zeros(60))
+    for case, want in ((MIDDLE, 1.0), (A.cases["stagflation"], 1.2)):
+        known = simulate(A, case, s, uncertain=False, lift=lift).scale
+        np.testing.assert_allclose(known, np.full(500, want))
+        wide = simulate(A, case, s, uncertain=True, lift=lift).scale
+        assert wide.std() == pytest.approx(0.1 * want, rel=0.15)
+        world = np.ones((500, 60))
+        gap = stock_growth(world, s.cash, 0.0, 0.09 * wide[:, None]) - 1
+        assert np.corrcoef(gap.std(1), wide)[0, 1] > 0.6
+
+
+def test_a_tax_scheme_that_ends() -> None:
+    """7% for a year, then nothing: only the sales of the first year pay."""
+    g = _growth(2, 24)
+    plan = Plan("x", "x", "x", {"a": 0.5, "b": 0.5})
+    ends = replace(NOTHING, gains_tax={"a": 0.07, "b": 0.07}, later=(12, {}))
+    full = follow(plan, g, replace(ends, later=None))
+    none, got = follow(plan, g, NOTHING), follow(plan, g, ends)
+    np.testing.assert_allclose(got[:, :13], full[:, :13])
+    keep = got[:, 13:] / none[:, 13:]
+    np.testing.assert_allclose(keep, np.repeat(keep[:, :1], 12, axis=1))
+    assert (keep <= 1).all() and (got[:, -1] >= full[:, -1]).all()
+
+
+def test_a_pass_needs_the_second_method() -> None:
+    keys = {"case": "c", "stock_share": 0.2, "companies": 20}
+    rows = [
+        {**keys, "method": m, "extra_return": e, "verdict": v}
+        for m, e, v in (("fat", 0.02, PASS), ("bootstrap", 0.02, OPEN), ("fat", 0.03, PASS),
+                        ("bootstrap", 0.03, PASS), ("fat", 0.0, FAIL), ("bootstrap", 0.0, OPEN))
+    ]  # fmt: skip
+    rows.append({**keys, "companies": 30, "method": "fat", "extra_return": 0.02, "verdict": PASS})
+    got = confirmed(STUDY, pd.DataFrame(rows))
+    assert list(got["verdict"]) == [WEAK, OPEN, PASS, PASS, FAIL, OPEN, PASS]
+
+
 def test_common_luck_cancels_in_the_intervals() -> None:
     rng = np.random.default_rng(3)
     b = rng.lognormal(13, 0.5, 4000)
@@ -207,6 +247,7 @@ def test_p0_is_the_decided_one() -> None:
         assert got[k] == pytest.approx(v)
     with_shares = with_stocks(STUDY.plan("P0"), 0.2).start
     assert with_shares["world"] == pytest.approx(0.44)
+    assert STUDY.plan("UST20").start["bonds_us_hedged"] == pytest.approx(0.20)
 
 
 def test_matched_portfolio_has_the_same_expected_volatility() -> None:
