@@ -12,8 +12,9 @@ import hashlib
 import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import numpy as np
 import pandas as pd
@@ -61,6 +62,17 @@ class Bootstrap:
     seed: int
 
 
+class Judging(Protocol):
+    """What :func:`pair` and :func:`judge` need from a study file."""
+
+    @property
+    def bootstrap(self) -> Bootstrap: ...
+    @property
+    def horizon_years(self) -> int: ...
+    @property
+    def hurdle_eur(self) -> float: ...
+
+
 @dataclass(frozen=True)
 class Study:
     id: str
@@ -106,9 +118,17 @@ class Study:
         return {b: share * w / whole for b, w in self.control_bonds.items()}
 
 
+def read_bootstrap(b: Mapping[str, Any]) -> Bootstrap:
+    return Bootstrap(int(b["draws"]), float(b["block_months"]), tuple(b["other_blocks"]),
+                     float(b["level"]), int(b["seed"]))  # fmt: skip
+
+
+def read_windows(raw: Sequence[Mapping[str, Any]]) -> list[Window]:
+    return [Window(w["id"], w["label"], w["start"], w.get("end")) for w in raw]
+
+
 def load_study(path: Path) -> Study:
     raw: dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8"))
-    b = raw["bootstrap"]
     rules = {}
     for r in raw["rebalancing"]:
         if str(r["id"]) in rules:
@@ -120,9 +140,7 @@ def load_study(path: Path) -> Study:
         id=str(raw["id"]), equity=raw["equity"], control_bonds=raw["control_bonds"],
         control_rule=str(raw["control_rule"]), min_trade_eur=float(raw["min_trade_eur"]),
         hurdle_eur=float(raw["hurdle_eur"]), horizon_years=int(raw["horizon_years"]),
-        bootstrap=Bootstrap(int(b["draws"]), float(b["block_months"]), tuple(b["other_blocks"]),
-                            float(b["level"]), int(b["seed"])),
-        windows=[Window(w["id"], w["label"], w["start"], w.get("end")) for w in raw["windows"]],
+        bootstrap=read_bootstrap(raw["bootstrap"]), windows=read_windows(raw["windows"]),
         bond_shares=[float(x) for x in raw["bond_shares"]],
         bond_mixes=[Mix(str(m["id"]), str(m["question"]), m["bonds"]) for m in raw["bond_mixes"]],
         rules=rules,
@@ -138,9 +156,11 @@ class Trial:
     rule: RebalanceRule
     scenario: TaxScenarioId = MAIN
     monthly_eur: float = 0.0
+    method: str = ""  # settings of a method that sets the weights itself; ``weights`` is then empty
 
     def settings(self) -> dict[str, Any]:
-        return {
+        method = {"method": self.method} if self.method else {}
+        return method | {
             "window": self.window, "weights": dict(self.weights),
             "check": self.rule.check.value, "threshold_abs": self.rule.threshold_abs,
             "threshold_rel": self.rule.threshold_rel, "offset_months": self.rule.offset_months,
@@ -162,22 +182,24 @@ class Outcome:
     result: BacktestResult
     row: dict[str, Any]  # the metrics of the backtest report, plus drift and crises
     real_months: pd.Series
+    months: pd.Series
 
 
 def drift(res: BacktestResult) -> pd.Series:
     """Share of the portfolio that would have to be traded to be on target, per day."""
     d = res.daily
     values = pd.DataFrame({b: d[f"value_{f.listing}"].astype(float) for b, f in res.funds.items()})
-    weights = values.div(d["nav_eur"].astype(float), axis=0)
-    return (weights - pd.Series(res.portfolio.weights)).abs().sum(axis=1) / 2
+    targets = res.targets.reindex(d.index, method="ffill")
+    return (values.div(d["nav_eur"].astype(float), axis=0) - targets).abs().sum(axis=1) / 2
 
 
 class Runner:
     """Runs each distinct setting once and logs it."""
 
-    def __init__(self, study: Study, x: Inputs, context: str) -> None:
-        self.study, self.x, self.context = study, x, context
-        blocks = study.blocks
+    def __init__(
+        self, blocks: set[str], windows: Sequence[Window], x: Inputs, context: str
+    ) -> None:
+        self.x, self.context = x, context
         self.fund = funds(x.blocks, x.histories, x.tax)
         missing = sorted(blocks - set(self.fund))
         if missing:
@@ -188,24 +210,24 @@ class Runner:
         self.hicp = x.data.series(HICP_ID, "px_last")
         every = Portfolio("ALL", "", {"etf": {b: 1 / len(blocks) for b in sorted(blocks)}})
         self.start = {
-            w.id: common_start(every, x.histories, pd.Timestamp(w.start)).date()
-            for w in study.windows
+            w.id: common_start(every, x.histories, pd.Timestamp(w.start)).date() for w in windows
         }
-        self.end = {w.id: w.end or x.end for w in study.windows}
+        self.end = {w.id: w.end or x.end for w in windows}
         self.done: dict[Trial, Outcome] = {}
         self.used_in: dict[Trial, list[str]] = {}
 
     def run(self, part: str, window: str, p: Portfolio, scenario: TaxScenarioId = MAIN,
-            flow: CashFlow | None = None) -> Outcome:  # fmt: skip
-        t = Trial(window, _weights(p), p.rebalance, scenario,
-                  flow.monthly_eur if flow else 0.0)  # fmt: skip
+            flow: CashFlow | None = None, method: str = "",
+            schedule: Mapping[date, Mapping[str, float]] | None = None) -> Outcome:  # fmt: skip
+        t = Trial(window, () if method else _weights(p), p.rebalance, scenario,
+                  flow.monthly_eur if flow else 0.0, method)  # fmt: skip
         self.used_in.setdefault(t, []).append(f"{part}: {p.id}")
         if t in self.done:
             return self.done[t]
         x = self.x
         res = run_backtest(
             p, x.histories, self.fund, self.market, x.costs, self.spreads, x.tax, scenario,
-            self.start[window], self.end[window], x.capital_eur, flow,
+            self.start[window], self.end[window], x.capital_eur, flow, schedule=schedule,
         )  # fmt: skip
         r = perf.twr_returns(res.nav(), res.flows())
         off = drift(res)
@@ -216,9 +238,10 @@ class Runner:
             got = perf.window_return(r, lo, hi)
             row[name] = got[0] if got else float("nan")
         # Funds differ in their last trading day of a month, so months are matched by name.
-        months = complete_months(perf.real_returns(r, self.hicp))
-        months.index = pd.DatetimeIndex(months.index).to_period("M")
-        out = Outcome(res, row, months)
+        real, nominal = (complete_months(q) for q in (perf.real_returns(r, self.hicp), r))
+        for m in (real, nominal):
+            m.index = pd.DatetimeIndex(m.index).to_period("M")
+        out = Outcome(res, row, real, nominal)
         self.done[t] = out
         return out
 
@@ -231,16 +254,16 @@ class Runner:
         return pd.DataFrame(rows)
 
 
-def _pair(study: Study, capital: float, a: Outcome, b: Outcome, block: float) -> Paired:
+def pair(study: Judging, capital: float, a: Outcome, b: Outcome, block: float) -> Paired:
     k = study.bootstrap
     return compare(a.real_months, b.real_months, capital=capital, years=study.horizon_years,
                    draws=k.draws, block=block, level=k.level, seed=k.seed)  # fmt: skip
 
 
-def _judge(study: Study, capital: float, a: Outcome, b: Outcome) -> dict[str, Any]:
+def judge(study: Judging, capital: float, a: Outcome, b: Outcome) -> dict[str, Any]:
     """The comparison columns: candidate ``a`` against control ``b``."""
-    main = _pair(study, capital, a, b, study.bootstrap.block_months)
-    others = [_pair(study, capital, a, b, n) for n in study.bootstrap.other_blocks]
+    main = pair(study, capital, a, b, study.bootstrap.block_months)
+    others = [pair(study, capital, a, b, n) for n in study.bootstrap.other_blocks]
     row: dict[str, Any] = {}
     for name in ("growth", "volatility", "median_eur", "p5_eur"):
         i = getattr(main, name)
@@ -250,6 +273,7 @@ def _judge(study: Study, capital: float, a: Outcome, b: Outcome) -> dict[str, An
     starts = lead.rolling(12 * ROLLING_YEARS).sum().dropna()
     return row | {
         "verdict": verdict.value,
+        # Information only: no rule uses it.
         "verdict_other_blocks": all(o.verdict(study.hurdle_eur) is verdict for o in others),
         "better_10y_starts": float((starts > 0).mean()) if len(starts) else float("nan"),
         "d_max_drawdown": a.row["max_drawdown"] - b.row["max_drawdown"],
@@ -291,7 +315,7 @@ KEEP = [
 def run_study(
     study: Study, x: Inputs, context: str, say: Callable[[str], None] = lambda _: None
 ) -> StudyReport:
-    run = Runner(study, x, context)
+    run = Runner(study.blocks, study.windows, x, context)
     first, second = study.windows[0].id, study.windows[1].id
     cap = x.capital_eur
 
@@ -315,7 +339,7 @@ def run_study(
         mixes.append({"window": w, "mix": "CONTROL", **kept(base)})
         for m in study.bond_mixes:
             o = run.run("bond mix", w, study.portfolio(m.id, m.bonds, study.control_rule))
-            mixes.append({"window": w, "mix": m.id, **kept(o), **_judge(study, cap, o, base)})
+            mixes.append({"window": w, "mix": m.id, **kept(o), **judge(study, cap, o, base)})
         say(f"{w}: bond mixes done")
 
         for name, rule in study.rules.items():
@@ -323,7 +347,7 @@ def run_study(
             o = run.run("rebalancing", w, p)
             row: dict[str, Any] = {"window": w, "rule": name, **kept(o)}
             if name != study.control_rule:
-                row |= _judge(study, cap, o, base)
+                row |= judge(study, cap, o, base)
             rules.append(row)
             for sc in TaxScenarioId:
                 t = run.run("rebalancing", w, p, sc)
@@ -377,7 +401,7 @@ def _luck(study: Study, capital: float, run: Runner, rules: pd.DataFrame) -> pd.
         for k in range(MONTHS.get(rule.check, 1)):
             o = run.done[Trial(w, weights, RebalanceRule(rule.check, offset_months=k))]
             base = run.done[Trial(w, weights, rule)]
-            got.append(_pair(study, capital, o, base, study.bootstrap.block_months)
+            got.append(pair(study, capital, o, base, study.bootstrap.block_months)
                        .median_eur.point)  # fmt: skip
         out[w] = max(got) - min(got)
     return rules["window"].map(out)
@@ -425,6 +449,8 @@ def markdown(rep: StudyReport, source: str) -> str:
                 "", table(part("rebalancing").dropna(subset=["verdict"]),
                           {"rule": "", **against}),
                 "", "### Rebalancing with cash flows", "",
+                "No verdict: how often withdrawals fall short of the floor needs the simulated "
+                "paths of step 5.10.", "",
                 table(part("cash_flows"), {"cash_flow": "", "rule": "", "end_real_eur": ",.0f",
                                            "irr": ".2%", "max_drawdown": ".1%",
                                            "drift_mean": ".1%", "drift_max": ".1%"})]  # fmt: skip

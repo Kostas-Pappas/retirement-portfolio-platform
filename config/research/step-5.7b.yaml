@@ -1,0 +1,77 @@
+# Step 5.7, part 2: does choosing the weights by risk beat fixed weights? The 2 x 2 test of Phase 2
+# §4.2 and the construction requirements (E1): static or conditional risk estimate, times variance or
+# expected shortfall (ES).
+#
+# WRITTEN BEFORE THE RESULTS (M2-08). Known when this file was written: the results of P0 and of step
+# 5.7a, and that US shares did much better than others from 2010. The 40% limit per fund keeps the US
+# part of the shares at 56% or less, below its share of the MSCI World in P0. Any mix of regions,
+# equal weights included, is therefore expected to trail P0 from 2015 whatever the method. So the
+# methods are first compared with each other in the same universe, then with P0.
+#
+# Held fixed for every method: 72% shares and 28% bonds (M2-01: a method may not win by taking another
+# risk level), the funds, the limits, the quarterly dates, costs, base tax case.
+#
+# Funds: one per region and bond type. ASSUMPTIONS on what is left out:
+# * EQ_GLOBAL (holds the same shares as the regions), small caps (only monthly prices to mid-2002).
+# * US corporate bonds: only monthly prices to September 2004. Added in a sensitivity run from 2015.
+# * 1-3 year and inflation-linked bonds: how long and how inflation-linked the bonds are is a decision,
+#   not something an optimiser picks (Phase 2 §4.3). Lowest risk would simply mean the shortest bonds.
+# * Gold, property, money market: they change the risk level or the asset classes.
+#
+# Methods. Weekly EUR returns of the last 60 months (at least 36), up to the week before the rebalance.
+# * static: Ledoit-Wolf covariance.
+# * conditional: covariance weighted to recent weeks (half-life 26 weeks for volatility, 52 for
+#   correlation), reduced to 3 common factors plus each fund's own risk, then averaged half and half
+#   with the static one.
+# * variance: lowest variance.  es: lowest expected shortfall of the worst 5% of weeks. Its scenarios
+#   are the same weeks, rescaled so that their covariance is exactly the risk estimate in use, with
+#   mean zero. So both goals see the same risk estimate and no return forecast is used.
+# * If there is no solution: first drop the 2% minimum, then the 40% maximum, then use equal weights
+#   inside shares and inside bonds. Every step is logged.
+#
+# How it is judged (H2):
+# * Risk estimate = conditional minus static, averaged over the two goals. Goal = ES minus variance,
+#   averaged over the two risk estimates. Paired 90% intervals as in step 5.7a.
+# * A more complex method replaces static minimum variance only if it passes the M2-07 reading against
+#   it from 2015, after costs, and 2005 does not contradict it. An edge only from 2005 does not count.
+# * If the sign differs between the periods, it is called period-dependent, and the simpler one stays.
+# * A method replaces P0's fixed weights only if it also passes against P0 in the same way.
+# * Sensitivities are shown, never ranked or chosen.
+# * Deflated Sharpe Ratio and Probability of Backtest Overfitting are diagnostics, not gates (M2-08).
+# This is a preview: the binding test uses the simulated paths of step 5.10.
+id: step-5.7b
+control: {EQ_GLOBAL: 0.64, EQ_EMERGING: 0.08, FI_EUR_GOVT: 0.20, FI_UST_EURH: 0.08}    # P0
+books:
+  equity: {share: 0.72, blocks: [EQ_NORTH_AMERICA, EQ_EUROPE, EQ_JAPAN, EQ_PACIFIC_EX_JAPAN, EQ_EMERGING]}
+  bonds: {share: 0.28, blocks: [FI_EUR_GOVT, FI_UST_EURH, FI_EUR_IG_CORP]}
+limits: {low: 0.02, high: 0.40}     # E-02, per fund, of the whole portfolio
+check: quarterly
+min_trade_eur: 500
+hurdle_eur: 20000
+horizon_years: 20
+bootstrap: {draws: 5000, block_months: 12, other_blocks: [6, 24], level: 0.90, seed: 57}
+windows:
+  - {id: primary, label: "2015 onward (primary)", start: 2015-01-01}
+  - {id: extended, label: "2005 onward (robustness, partly proxies)", start: 2005-01-01}
+
+estimate: {months: 60, min_months: 36, half_life_vol: 26, half_life_corr: 52, factors: 3,
+           static_share: 0.5, es_level: 0.95}
+methods:
+  - {id: EQUAL, rule: equal}
+  - {id: VAR_STATIC, rule: variance, risk: static}
+  - {id: VAR_COND, rule: variance, risk: conditional}
+  - {id: ES_STATIC, rule: es, risk: static}
+  - {id: ES_COND, rule: es, risk: conditional}
+baseline: VAR_STATIC
+
+# Each runs the four optimised methods with one thing changed.
+sensitivities:
+  - {id: "36 months", months: 36}
+  - {id: "120 months, from 2015 only", months: 120, min_months: 120, windows: [primary]}
+  - {id: "worst 10% of weeks", es_level: 0.90}
+  - {id: "worst 2.5% of weeks", es_level: 0.975}
+  - {id: "only 25% static", static_share: 0.25}
+  - {id: "with US corporates, from 2015 only", add_bonds: [FI_USD_IG_CORP_EURH], windows: [primary]}
+
+# How much the weights move when the weeks they are based on are redrawn in blocks of 8 weeks.
+instability: {dates: [2005-01-03, 2015-01-02, 2026-10-01], draws: 100, block_weeks: 8, seed: 58}

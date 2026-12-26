@@ -33,7 +33,7 @@ def period(rule: RebalanceRule, d: date) -> int | None:
 
 
 class TargetWeights:
-    """A :class:`rpp.backtest.ledger.Policy` that holds fixed target weights."""
+    """A :class:`rpp.backtest.ledger.Policy` that holds target weights, fixed or per a schedule."""
 
     def __init__(
         self,
@@ -43,16 +43,22 @@ class TargetWeights:
         costs: CostSchedule,
         spreads: SpreadModel,
         min_trade_eur: float = 0.0,
+        schedule: Mapping[date, Mapping[str, float]] | None = None,
     ) -> None:
+        """``schedule``: new targets by the first day they are known. They are taken over at the
+        next rebalance, never in between; ``targets`` then only names the instruments."""
         foreign = [s for s in targets if instruments[s].currency != "EUR"]
         if foreign:
             raise ValueError(f"only EUR instruments are supported, got {foreign}")
-        if abs(sum(targets.values()) - 1.0) > 1e-9:
-            raise ValueError("target weights must sum to 1")
+        for t in (targets, *(schedule or {}).values()):
+            if abs(sum(t.values()) - 1.0) > 1e-9 or set(t) != set(targets):
+                raise ValueError("target weights must sum to 1 and name the same instruments")
         self.targets = dict(targets)
         self.rule = rule
         self.min_trade_eur = min_trade_eur
         self.rebalances: list[date] = []
+        self.applied: dict[date, dict[str, float]] = {}  # targets by the day they were taken over
+        self._schedule = dict(schedule or {})
         self._inst = instruments
         self._costs = costs
         self._spreads = spreads
@@ -118,13 +124,23 @@ class TargetWeights:
         if not self._started:
             self._started = True
             self._done = period(self.rule, view.day)
+            self._retarget(view.day)
             return self._invest(view, total)
         if self._due(view, total):
             self.rebalances.append(view.day)
+            self._retarget(view.day)
             return self._rebalance(view, total)
         if view.cash_eur >= max(self.min_trade_eur, 1.0):
             return self._invest(view, total)
         return []
+
+    def _retarget(self, day: date) -> None:
+        if self._schedule:
+            known = [d for d in self._schedule if d <= day]
+            if not known:
+                raise ValueError(f"{day}: no target weights known yet")
+            self.targets = dict(self._schedule[max(known)])
+        self.applied[day] = dict(self.targets)
 
     def _due(self, v: View, total: float) -> bool:
         if self.rule.check is Check.NONE:

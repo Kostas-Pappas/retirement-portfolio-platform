@@ -12,9 +12,15 @@ dependencies = [
     "alembic>=1.13",
     "numpy>=1.26",
     "pandas>=2.2,<3.1",  # pandas 3.1 requires numpy 2; the BQuant floor is numpy 1.26 (A3-13)
-    "pyarrow>=14,<26",  # pyarrow 26 requires numpy 2; the BQuant floor is numpy 1.26 (A3-13)
+    # pyarrow 26 requires numpy 2; the BQuant floor is numpy 1.26 (A3-13). On Windows, pyarrow up to 18
+    # loads its own old msvcp140.dll for the whole process, and OSQP (loaded by cvxpy) then crashes.
+    "pyarrow>=14,<26; sys_platform != 'win32'",
+    "pyarrow>=19.0.1,<26; sys_platform == 'win32'",
     "duckdb>=1.0",
     "openpyxl>=3.1",  # reads the step 5.3 golden spreadsheet; Excel export later
+    "cvxpy>=1.5,<1.8",  # portfolio construction (A3-04); 1.8 requires numpy 2 (floor: A3-13)
+    "scikit-learn>=1.5",  # Ledoit-Wolf covariance (A3-04)
+    "scipy>=1.12,<1.18",  # 1.18 requires numpy 2 (floor: numpy 1.26, A3-13)
 ]
 
 [dependency-groups]
@@ -25,7 +31,6 @@ dev = [
     "mypy>=1.11",
     "types-PyYAML",
     "quantstats>=0.0.81",  # independent check of the performance and risk figures, tests only
-    "scipy<1.18",  # needed by quantstats; 1.18 requires numpy 2 (floor: numpy 1.26, A3-13)
 ]
 
 [project.scripts]
@@ -53,8 +58,12 @@ mypy_path = "src"
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["alembic.*", "pandas.*", "pyarrow.*", "openpyxl.*"]  # pandas-stubs differ across the 1.26/2.x floor
+module = ["alembic.*", "pandas.*", "pyarrow.*", "openpyxl.*", "sklearn.*", "scipy.*"]  # pandas-stubs differ across the 1.26/2.x floor
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["cvxpy.*"]  # its own types are incomplete: treat it as untyped
+follow_imports = "skip"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

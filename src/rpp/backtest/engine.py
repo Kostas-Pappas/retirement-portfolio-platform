@@ -115,6 +115,7 @@ class BacktestResult:
     rebalances: list[date]
     capital_eur: float
     proxy_share: pd.Series = field(default_factory=lambda: pd.Series(dtype=float))
+    targets: pd.DataFrame = field(default_factory=pd.DataFrame)  # per block, by first day in force
 
     @property
     def daily(self) -> pd.DataFrame:
@@ -181,9 +182,11 @@ def run_backtest(
     capital_eur: float,
     cash_flow: CashFlow | None = None,
     source: str = "model",
+    schedule: Mapping[date, Mapping[str, float]] | None = None,
 ) -> BacktestResult:
     """Invest ``capital_eur`` on the first common day from ``start`` and follow the portfolio's
-    rebalancing rule to ``end``."""
+    rebalancing rule to ``end``. ``schedule`` replaces the portfolio's weights by weights per block
+    that become known on given days (see :class:`TargetWeights`)."""
     if source not in SOURCES:
         raise ValueError(f"price source must be one of {SOURCES}")
     used = {b: fund[b] for b in portfolio.weights}
@@ -192,8 +195,9 @@ def run_backtest(
     if len(inst) != len(portfolio.weights):
         raise ValueError(f"{portfolio.id}: two blocks use the same fund")
     policy = TargetWeights(
-        targets, portfolio.rebalance, inst, costs, spreads, portfolio.min_trade_eur
-    )
+        targets, portfolio.rebalance, inst, costs, spreads, portfolio.min_trade_eur,
+        {d: {used[b].listing: w for b, w in t.items()} for d, t in (schedule or {}).items()},
+    )  # fmt: skip
     days = _common_days(market, list(inst), start, end)
     if not days:
         raise ValueError(f"{portfolio.id}: no common price day between {start} and {end}")
@@ -206,6 +210,9 @@ def run_backtest(
                     daily_lots=False)  # fmt: skip
     res = ledger.run(orders, days[0], end, policy)
     out = BacktestResult(portfolio, scenario, source, res, used, policy.rebalances, capital_eur)
+    out.targets = pd.DataFrame.from_dict(policy.applied, orient="index")
+    out.targets.index = pd.DatetimeIndex(out.targets.index)
+    out.targets = out.targets.rename(columns={f.listing: b for b, f in used.items()})
     if source == "model":
         out.proxy_share = proxy_shares(portfolio, histories, out.daily, used)
     return out

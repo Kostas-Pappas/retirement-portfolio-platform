@@ -38,4 +38,5 @@ This is a preview. The binding test uses the simulated paths of step 5.10.
 
 ## Not covered
 - Rebalancing one sleeve only, or only the ETF/share split: needs the share sleeve (step 5.8).
-- Tax-aware choice of lots, Deflated Sharpe Ratio and Probability of Backtest Overfitting: part 2, with the optimisers.
+- Tax-aware choice of lots. The optimisers and the overfitting diagnostics are in `docs/step-5.7b.md`.
+- How often withdrawals fall short of the floor (M2-07): needs the paths of step 5.10.

@@ -32,9 +32,11 @@ jobs:
           - os: ubuntu-latest
             python: "3.11"
             numpy: "1.26.4"
+            pyarrow: "14.0.2"
           - os: windows-latest
             python: "3.11"
             numpy: "1.26.4"
+            pyarrow: "19.0.1"   # the lowest one supported on Windows, see pyproject.toml
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -46,7 +48,7 @@ jobs:
         if: matrix.numpy != 'locked'
         run: >-
           uv pip install "numpy==${{ matrix.numpy }}"
-          "pandas==2.2.3" "pyarrow==14.0.2" "duckdb==1.0.0"
+          "pandas==2.2.3" "pyarrow==${{ matrix.pyarrow }}" "duckdb==1.0.0"
       - name: Show versions
         run: uv run --no-sync python -c "import sys, numpy, pandas, pyarrow, duckdb; print(sys.version); print('numpy', numpy.__version__, 'pandas', pandas.__version__, 'pyarrow', pyarrow.__version__, 'duckdb', duckdb.__version__)"
       - name: Lint
