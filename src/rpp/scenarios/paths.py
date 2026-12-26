@@ -23,7 +23,9 @@ class PathCase:
     """One change to the history; fields left at None are not changed."""
 
     id: str
-    years: float | None = None  # from the start; the whole period without it
+    years: float | None = None  # the whole period without it
+    last: bool = False  # the last ``years``, not the first
+    as_happened: bool = False  # change the history itself, not the zero-alpha reading of it
     real_share_growth: float | None = None
     inflation: float | None = None
     bonds: float | None = None
@@ -36,6 +38,7 @@ class PathCase:
     bond_correlation: float | None = None
     shared_own_risk: float | None = None
     seed: int = 0
+    draws: int = 1  # random paths, each with its own part of the portfolios
 
 
 @dataclass(frozen=True)
@@ -60,8 +63,12 @@ def change(
     p = m.panel
     ret, etf, prices = w.ret.copy(), w.etf.copy(), w.prices.copy()
     n = len(ret)
-    stop = n if case.years is None else min(n, start + 1 + round(case.years * YEAR))
-    on = slice(start + 1, stop)
+    length = n - 1 - start
+    if case.years is not None:
+        length = min(length, round(case.years * YEAR))
+    begin = n - 1 - length if case.last else start  # the week before the first changed one
+    stop = begin + 1 + length
+    on = slice(begin + 1, stop)
     world = m.blocks.index(stand_in)
     equity = [m.blocks.index(b) for b in m.equity]
     others = [i for i in range(len(m.blocks)) if i not in equity]
@@ -78,7 +85,7 @@ def change(
                 moved = (1 + ret[start + 1 :]) * cut - 1
                 ret[start + 1 :] = np.where(keep, moved, ret[start + 1 :])
     if case.inflation is not None:
-        steps = np.clip(np.arange(n) - start, 0, stop - 1 - start)
+        steps = np.clip(np.arange(n) - begin, 0, length)
         prices = prices * (1 + case.inflation) ** (steps / YEAR)
     if case.bonds is not None:
         step = (1 + case.bonds) ** (1 / YEAR)
@@ -101,7 +108,7 @@ def change(
         step = (1 + case.lag) ** (1 / YEAR) - 1.0
         ends = [*p.list_week, n - 1]
         for q, (a, b) in enumerate(pairwise(ends)):
-            lo, hi = max(a, start) + 1, min(b + 1, stop)
+            lo, hi = max(a, begin) + 1, min(b + 1, stop)
             if lo >= hi:
                 continue
             size = np.where(p.ok[q], np.nan_to_num(p.size[q]), 0.0)
@@ -123,8 +130,8 @@ def change(
     if case.shared_own_risk is not None:
         rho = case.shared_own_risk
         rng = np.random.Generator(np.random.PCG64(case.seed))
-        z = _standard(np.sqrt(-2 * np.log1p(-rng.random(n - 1 - start)))
-                      * np.cos(2 * np.pi * rng.random(n - 1 - start)))  # fmt: skip
+        z = np.sqrt(-2 * np.log1p(-rng.random(n - 1 - start)))
+        z = z * np.cos(2 * np.pi * rng.random(n - 1 - start))  # standard normal
         idx = m.index[start + 1 :, None]
         own = np.where(live[start + 1 :], ret[start + 1 :] - idx, np.nan)
         many = (~np.isnan(own)).sum(0) >= 2

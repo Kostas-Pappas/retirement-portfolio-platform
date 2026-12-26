@@ -74,7 +74,8 @@ def _study() -> CrisisStudy:
               Crisis("Before all lists", date(2017, 1, 1), date(2018, 1, 1))]  # fmt: skip
     base = replace(_step_5_8(), sleeve=0.2, sleeves=60)
     base = replace(base, windows=[base.windows[1], base.windows[0]])
-    paths = [replace(p, crisis="Bad year" if p.crisis else None, years=2 if p.years else None)
+    paths = [replace(p, crisis="Bad year" if p.crisis else None, years=2 if p.years else None,
+                     draws=min(p.draws, 6))
              for p in s.paths]  # fmt: skip
     shocks = [replace(k, shares={**k.shares}) for k in s.shocks]
     return replace(
@@ -215,6 +216,15 @@ def test_paths_change_what_they_say(market: Market) -> None:
     assert gone == pytest.approx(0.97 ** (round(t) / YEAR))
     assert (c.etf[1:, a] == w.etf[1:, a]).all() and (c.ret == w.ret).all()
 
+    # The last year only.
+    w, c, s = _change(m, PathCase("late", years=1, last=True, inflation=0.04, bonds=-0.03))
+    k = n - 1 - round(YEAR)
+    assert (c.etf[1 : k + 1] == w.etf[1 : k + 1]).all() and (
+        c.prices[: k + 1] == w.prices[: k + 1]
+    ).all()
+    assert (c.etf[k + 1 :, b] < w.etf[k + 1 :, b]).all()
+    assert c.prices[-1] / w.prices[-1] == pytest.approx(1.04 ** (round(YEAR) / YEAR))
+
     w, c, s = _change(m, PathCase("deeper", crisis="c", times=1.5))
     assert c.etf[151:161, a] == pytest.approx(1.5 * w.etf[151:161, a])
     assert (c.etf[161:] == w.etf[161:]).all() and c.ret.min() >= -1
@@ -250,7 +260,9 @@ def test_paths_change_what_they_say(market: Market) -> None:
 
     before, after = (np.corrcoef(own(z).T)[np.triu_indices(len(full), 1)].mean() for z in (w, c))
     assert after - before * 0.7 == pytest.approx(0.3, abs=0.03)
-    assert own(c).mean(0) == pytest.approx(own(w).mean(0), abs=1e-3)
+    # One path has a common drift; it is as wide as a random mean, not a bias.
+    drift = own(c).mean(0) - own(w).mean(0)
+    assert np.abs(drift).max() < 4 * own(w).std(0).max() * np.sqrt(0.3 / len(own(w)))
     assert n == len(c.ret)
 
 
@@ -286,6 +298,17 @@ def test_the_whole_study_on_made_up_data(report: CrisisReport) -> None:
     # P0-RM goes through the same change; unchanged, it is the observed one.
     seen = zero["ahead_eur_rm_p50"].to_numpy()
     assert same["ahead_eur_rm_p50"].to_numpy() == pytest.approx(seen)
+    assert zero["actual_share_p50"].to_numpy() == pytest.approx([0.1, 0.1, 0.2, 0.2], abs=0.01)
+    assert (zero["largest_share_p50"] > zero["actual_share_p50"]).all()
+    # What helps the giants in one case hurts them in the other.
+    mid = p[p["stock_share"].eq(0)].set_index("case")["end_real_eur_p50"]
+    plain = mid["Unchanged (zero alpha)"]
+    for down, up in (("Giants fall behind", "Giants pull ahead"),
+                     ("Dollar slides for ten years", "Dollar climbs for ten years")):  # fmt: skip
+        assert mid[down] < plain < mid[up]
+    q = t["bond_correlation"].iloc[0]
+    assert q["weekly"] == pytest.approx(0.6) and q["monthly"] == pytest.approx(0.6, abs=0.15)
+    assert (t["liquidity"]["trading_unknown"] == 0).all()
     level = t["needed_return"]["level_with_p0"]
     assert level.between(-0.05, 0.1).all()
 

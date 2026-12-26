@@ -220,6 +220,8 @@ class Paths:
     sleeve_cost_eur: Floats  # costs of trading shares, start included
     sleeve_mean_eur: Floats
     orders: Floats  # orders in shares after the start
+    share_mean: Floats  # actual share of the sleeve in the portfolio, average over the weeks
+    share_max: Floats
     # (periods, portfolios, ETFs + 3): EUR gained in each ETF, in the sleeve had it earned
     # ``market``, by the sleeve beyond that, and costs (negative). They add up to the change in
     # wealth over the period.
@@ -246,7 +248,7 @@ def simulate(
     wealth = np.empty((end - start, size))
     sleeve_ret = np.zeros((end - start - 1, size))
     bought, spent, mean = np.zeros(size), np.zeros(size), np.zeros(size)
-    orders = np.zeros(size)
+    orders, share_mean, share_max = np.zeros(size), np.zeros(size), np.zeros(size)
     gains = np.zeros((len(periods), size, len(etf_weights) + 3))
     quarter = {int(w): k for k, w in enumerate(p.list_week[first:])}
     at = np.zeros((size, n), dtype=np.int32)
@@ -296,8 +298,11 @@ def simulate(
                 gains[k, :, -1] -= cost
         wealth[i] = held.sum(1) + etf.sum(1)
         mean += held.sum(1)
+        share = held.sum(1) / wealth[i]
+        share_mean += share / (end - start)
+        share_max = np.maximum(share_max, share)
     return Paths(p.weeks[start:], wealth, sleeve_ret, bought, spent, mean / (end - start), orders,
-                 gains)  # fmt: skip
+                 share_mean, share_max, gains)  # fmt: skip
 
 
 def _goal(

@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -88,6 +88,8 @@ class CrisisStudy:
             raise ValueError("a path names an unknown crisis")
         if self.path_window not in {w.id for w in self.base.windows}:
             raise ValueError(f"unknown window {self.path_window}")
+        if any(self.path_sleeves % p.draws for p in self.paths):
+            raise ValueError("the portfolios cannot be shared out evenly over the random paths")
         if 0.0 in self.extra_return:
             raise ValueError("an extra return of 0 is the zero-alpha run itself")
 
@@ -229,6 +231,7 @@ def _risk_shares(study: SleeveStudy, m: Market, p: Paths) -> dict[str, Floats]:
     return {"share_of_volatility": vol, "share_of_shortfall": es,
             "share_of_equity_risk": own["equity_risk_share"].to_numpy(float),
             "sleeve_cost": own["sleeve_cost"].to_numpy(float),
+            "actual_share": p.share_mean, "largest_share": p.share_max,
             "orders_a_year": p.orders / ((len(s)) / YEAR)}  # fmt: skip
 
 
@@ -325,14 +328,16 @@ class _Window:
                         None, list(self.spans.values()), self.market)  # fmt: skip
 
     def run(
-        self, share: float, count: int, w: World, shift: Floats | None, sleeves: int | None = None,
+        self, share: float, count: int, w: World, shift: Floats | None, sleeves: Any = None,
         by_size: bool = False, multiplier: float = 1.0,
     ) -> Paths:  # fmt: skip
+        """``sleeves``: how many of the drawn portfolios, or a slice of them."""
         st = self.study.at(share)
+        some = sleeves if isinstance(sleeves, slice) else slice(sleeves)
         book = np.array([st.etf_book[b] for b in self.m.blocks])
         policy = Policy(share, by_size, False, st.min_trade_eur)
         return simulate(replace(self.m.panel, ret=w.ret), self.first,
-                        self.picks[:, :sleeves, :count], w.etf, book / book.sum(), policy,
+                        self.picks[:, some, :count], w.etf, book / book.sum(), policy,
                         replace(self.m.costs, multiplier=multiplier), self.capital, shift,
                         list(self.spans.values()), self.market)  # fmt: skip
 
@@ -389,7 +394,7 @@ def run_crises(
     say(f"{len(m.panel.ids)} companies, {len(m.panel.list_week)} lists")
     out: dict[str, list[dict[str, Any]]] = {k: [] for k in (
         "checks", "observed", "crises", "subperiods", "matched", "paths", "extra_return",
-        "robustness")}  # fmt: skip
+        "robustness", "bond_correlation")}  # fmt: skip
     starts: dict[str, date] = {}
     base = World(m.panel.ret, m.etf, m.real)
 
@@ -498,7 +503,9 @@ def matched_shares(
     own = own_variance(m, number, study.matched["own_risk_weeks"])
     return {
         (s, n): {"equity_share": matched_share(study, monthly, m.equity, s * s * own / n),
-                 "own_risk_of_a_company": float(np.sqrt(own)), "months": len(monthly)}
+                 "own_risk_of_a_company": float(np.sqrt(own)), "months": len(monthly),
+                 "own_risk_weeks": min(study.matched["own_risk_weeks"],
+                                       int(m.panel.list_week[number]))}
         for s in study.shares for n in study.base.counts
     }  # fmt: skip
 
@@ -512,6 +519,16 @@ def _matched(win: _Window, x: Inputs, w: World) -> dict[tuple[float, int], dict[
         a = absolute(p.wealth, w.prices[win.start :], p.weeks, win.capital, study.rolling_years)
         out[case] = {**got, **{k: float(v[0]) for k, v in a.items()}, "wealth": p.wealth[:, 0]}
     return out
+
+
+def _join(runs: Sequence[Paths]) -> Paths:
+    """Portfolios of several runs side by side."""
+    if len(runs) == 1:
+        return runs[0]
+    parts = {f.name: np.concatenate([getattr(r, f.name) for r in runs], axis=-1)
+             for f in fields(Paths) if f.name not in ("weeks", "gains")}  # fmt: skip
+    gains = np.concatenate([r.gains for r in runs], axis=1)
+    return Paths(weeks=runs[0].weeks, gains=gains, **parts)
 
 
 def _hypothetical(
@@ -554,7 +571,7 @@ def _hypothetical(
         a = absolute(c.wealth, w0.prices[win.start :], c.weeks, win.capital, study.rolling_years)
         out["paths"].append({"case": pc.id, "stock_share": 0.0, "companies": 0, **bands(a)})
         if pc.bond_correlation is not None:
-            _bond_checks(study, m, win, pc, w0, check)
+            out["bond_correlation"] += _bond_checks(study, m, win, pc, w0, check)
 
         rm = _matched(win, x, w0)
 
@@ -562,9 +579,13 @@ def _hypothetical(
             case: tuple[float, int], pc: PathCase = pc, c: Paths = c,
             rm: dict[tuple[float, int], dict[str, Any]] = rm,
         ) -> dict[str, Any]:  # fmt: skip
-            w = change(pc, shifted(case), m, win.start, study.base.stand_in, dollars, win.spans,
-                       emerging)  # fmt: skip
-            p = win.run(*case, w, None, n)
+            of = base if pc.as_happened else shifted(case)
+            size, runs = n // pc.draws, []
+            for k in range(pc.draws):
+                w = change(replace(pc, seed=pc.seed + k), of, m, win.start, study.base.stand_in,
+                           dollars, win.spans, emerging)  # fmt: skip
+                runs.append(win.run(*case, w, None, slice(k * size, (k + 1) * size)))
+            p = _join(runs)
             got = row("case", pc.id, case, p, c.wealth[:, 0], w)
             prices = w.prices[win.start :]
             vs = relative(p.wealth, rm[case]["wealth"], p.weeks, prices, study.rolling_years)
@@ -606,20 +627,35 @@ def _hypothetical(
 def _bond_checks(
     study: CrisisStudy, m: Market, win: _Window, pc: PathCase, w: World,
     check: Callable[[str, str, float, float], None],
-) -> None:  # fmt: skip
+) -> list[dict[str, Any]]:  # fmt: skip
+    """Checks 4; returns the correlations with the world fund, weekly and monthly."""
     assert pc.bond_correlation is not None
     lo = win.start + 1
+    at = _months(m.panel.weeks[win.start :])
+    world = m.etf[lo:, win.market]
+
+    def monthly(r: Floats) -> Floats:
+        level = np.r_[1.0, np.cumprod(1 + r)][at]
+        return np.asarray(level[1:] / level[:-1] - 1)
+
+    rows = []
     for i, b in enumerate(m.blocks):
         if b in m.equity:
             continue
         old, new = m.etf[lo:, i], w.etf[lo:, i]
-        got = float(np.corrcoef(new, m.etf[lo:, win.market])[0, 1])
+        got = float(np.corrcoef(new, world)[0, 1])
         check(win.id, f"4 {b}: correlation with shares", abs(got - pc.bond_correlation),
               study.limits["correlation"])  # fmt: skip
         gap = max(abs(new.mean() - old.mean()) * WEEKS,
                   abs(new.std(ddof=1) - old.std(ddof=1)) * np.sqrt(WEEKS))  # fmt: skip
         check(win.id, f"4 {b}: same return and volatility", float(gap),
               study.limits["bond_return_and_volatility"])  # fmt: skip
+        rows.append({
+            "block": b, "weekly_before": float(np.corrcoef(old, world)[0, 1]), "weekly": got,
+            "monthly_before": float(np.corrcoef(monthly(old), monthly(world))[0, 1]),
+            "monthly": float(np.corrcoef(monthly(new), monthly(world))[0, 1]),
+        })  # fmt: skip
+    return rows
 
 
 def _needed(
@@ -789,7 +825,7 @@ def _shocks(
         spread.append(s.inputs())
         parts = {f: v for f, v in block_value.items()}
         single.append({"shock": s.id, **parts, "average company": float(value[held_now].mean())})
-    check("today", "3 single effects plus remainder give the full result", worst,
+    check("today", "3 identity: single effects plus remainder are the full result", worst,
           study.limits["shock_sum"])  # fmt: skip
     lost = [{"companies_lost": k, "stock_share": share, "companies": n, "loss": -share * k / n}
             for k in study.companies_lost for share in study.shares
@@ -829,7 +865,9 @@ def _liquidity(
             for n in study.base.counts:
                 at = held[:, :n]
                 amount = share * wealth / n
-                day = amount / np.nan_to_num(p.traded[q][at], nan=np.inf)
+                traded = p.traded[q][at]
+                known = np.where(traded > 0, traded, np.nan)
+                day = amount / known
                 value = np.full(at.shape, amount)
                 cost = m.costs.shares(p, q, at, value, True).sum(1)
                 hard = replace(m.costs, half_spread=m.costs.half_spread * q_["crisis_spread_times"])
@@ -837,8 +875,9 @@ def _liquidity(
                 rows.append({
                     "crisis": name, "list": p.weeks[p.list_week[q]].date(), "stock_share": share,
                     "companies": n, "position_eur": amount,
-                    "largest_part_of_a_day": float(day.max()),
-                    "days_to_sell_all": float(np.ceil(day.max() / q_["volume_share"])),
+                    "largest_part_of_a_day": float(np.nanmax(day)),
+                    "days_to_sell_all": float(np.ceil(np.nanmax(day) / q_["volume_share"])),
+                    "trading_unknown": float(np.isnan(known).mean()),
                     "cost_of_selling_all": float(np.median(cost) / (share * wealth)),
                     "cost_in_a_crisis": float(np.median(cost_hard) / (share * wealth)),
                     "years_of_need_in_bonds": bond_part * wealth / need,
@@ -904,7 +943,8 @@ def _markdown(rep: CrisisReport, source: str) -> str:
           f"starts_behind_{max(s.rolling_years)}y": ".0%"}  # fmt: skip
     rm = {"ahead_eur_rm": ",.0f", "max_fall_vs_rm": ".1%"}
     risk = {"share_of_volatility": ".1%", "share_of_shortfall": ".1%",
-            "share_of_equity_risk": ".1%", "sleeve_cost": ".2%",
+            "share_of_equity_risk": ".1%", "actual_share": ".1%", "largest_share": ".1%",
+            "sleeve_cost": ".2%",
             "orders_a_year": ".0f"}  # fmt: skip
     c = t["checks"]
     failed = c[~c["result"]]
@@ -938,11 +978,15 @@ def _markdown(rep: CrisisReport, source: str) -> str:
         out += ["", f"## P0-RM, {w.label}", "",
                 table(q[q["window"] == w.id],
                       {**case, "equity_share": ".2%", "own_risk_of_a_company": ".0%",
+                       "own_risk_weeks": "",
                        "end_real_eur": ",.0f", "volatility": ".1%",
                        "max_fall": ".1%"})]  # fmt: skip
     k = t["crises"]
     last = s.base.windows[-1].id
-    for reading in (ZERO, ACTUAL):
+    out += ["", "The figures to quote are those as happened. At zero alpha the average stock part "
+            "earns the index every week, so its middle loss equals that of P0 by construction; "
+            "only the spread between portfolios says something."]  # fmt: skip
+    for reading in (ACTUAL, ZERO):
         part = k[(k["window"] == last) & k["reading"].isin([reading, ""])]
         out += ["", f"## Past crises, {reading}", "",
                 _show(part, {"crisis": "", "from": "", "to": "", **case},
@@ -956,10 +1000,19 @@ def _markdown(rep: CrisisReport, source: str) -> str:
                   {"reading": "", "period": "", **case, "behind_p0": ".0%"},
                   {"growth_vs_p0": ".2%"}),
             "", "# Part 2: hypothetical paths", "",
+            "Lost decades, high inflation and bonds that stop protecting change funds and "
+            "companies alike, or only the bonds: they test the portfolio, not the stock part. "
+            "Random picks hold few of the largest companies and fewer dollars than the world fund; "
+            "so what hurts those flatters the stock part, and the opposite case stands beside it. "
+            "The weight of the largest companies is their part of all companies on the list, which "
+            "is approximate for the fund.", "",
             _show(t["paths"], {"case": "", **case, "behind_p0": ".0%"},
                   {"end_real_eur": ",.0f", "ahead_eur": ",.0f", "max_fall_real": ".1%",
                    "recovery_years_real": ".1f", "es95_month": ".1%", "worst_10y_real": ".1%",
                    "max_fall_vs": ".1%", "ahead_eur_rm": ",.0f"}),
+            "", "Correlation of bonds with the world fund in \"bonds stop protecting\":", "",
+            table(t["bond_correlation"], {"block": "", "weekly_before": ".2f", "weekly": ".2f",
+                                          "monthly_before": ".2f", "monthly": ".2f"}),
             "", "# Part 3: hypothetical shocks to today's portfolio", "",
             _show(t["shocks"], {"shock": "", **case, "effect_shares": ".1%",
                                 "effect_currencies": ".1%", "effect_rates": ".1%",
@@ -980,6 +1033,7 @@ def _markdown(rep: CrisisReport, source: str) -> str:
             "", "# Liquidity and complexity", "",
             table(t["liquidity"], {"crisis": "", **case, "position_eur": ",.0f",
                                    "largest_part_of_a_day": ".3%", "days_to_sell_all": ".0f",
+                                   "trading_unknown": ".2%",
                                    "cost_of_selling_all": ".2%", "cost_in_a_crisis": ".2%",
                                    "years_of_need_in_bonds": ".1f"}), "",
             table(t["complexity"], {"companies": "", "currencies": ".1f",

@@ -1,6 +1,11 @@
 # Step 5.9: crises. What happens to a portfolio with 0, 5, 10, 15 or 20% in individual shares when
 # things go wrong? (E7, E-06, E-07, E-10, M2-02, M2-04; PK's decision D5-24 of 2026-12-26.)
 #
+# VERSION 2 (2026-12-26), before any run on real data. Changed after the review of version 1: opposite cases
+# for the dollar and the ten largest companies; the last ten years for both, when their weight in the index is
+# highest; "companies fall together" on 50 random paths, no longer forced to add up to zero; the deeper
+# financial crisis in both readings; observed crises are quoted as happened; the actual stock share is shown.
+#
 # WRITTEN BEFORE THE RESULTS (M2-08). Known when this file was written: all results of steps 5.6 to 5.8
 # (among them: at 20%, picks without skill end about 1% behind P0 in the middle case, and the number of
 # companies mainly changes the spread; the losses of P0 in 2008, 2020 and 2022). Nothing below had been run.
@@ -13,7 +18,8 @@
 # Treasuries hedged to EUR. A stock part of 5, 10, 15 or 20% comes out of the MSCI World fund, so shares stay
 # 72% of the portfolio. The picks, costs, taxes and holding rules are those of step 5.8 (file below), with the
 # same seeds: 10,000 random portfolios of 10, 15, 20 and 30 companies, equal amounts.
-# With a small stock part most quarterly orders are under EUR 500 and are skipped: companies then drift.
+# With a small stock part most quarterly orders are under EUR 500 and are skipped: companies then drift. The
+# average and the largest actual stock share are shown for every case.
 # * P0 is the strategic benchmark: every result is shown on its own and against P0.
 # * P0-RM is the second benchmark: P0 with the share of bonds that gives the same EXPECTED volatility (M2-02),
 #   fixed at the start from what was known then: 60 months of ETF returns, and the own risk of the
@@ -24,18 +30,22 @@
 #
 # PART 1, OBSERVED: what happened, with the lists of the time and companies that disappeared later.
 # Readings zero alpha and as happened, as in step 5.8. No stock lists exist before 2004-12, so 2000-02 is
-# shown for the ETF portfolio only. These are path tests.
+# shown for the ETF portfolio only. These are path tests. The figures to quote for a crisis are those as
+# happened: at zero alpha the average stock part earns the index every week by construction.
 #
 # PART 2, HYPOTHETICAL PATHS: the zero-alpha history from 2005 with one thing changed. All sizes are
 # ASSUMPTIONS, chosen to be severe but not impossible; they have no probability. 2,000 of the random
-# portfolios are used (the first ones), and P0 goes through the same change.
+# portfolios are used (the first ones), and P0 goes through the same change. Random picks hold few of the
+# largest companies and fewer dollars than the index, so each of those cases stands beside its opposite.
+# "Lost decades", high inflation and "bonds stop protecting" change funds and companies alike, or only the
+# bonds: they test the whole portfolio, not the stock part.
 #
 # PART 3, HYPOTHETICAL SHOCKS TO TODAY'S PORTFOLIO: one sudden move, at the end point. They cannot show what
 # happens on the way. The companies are those the random portfolios hold on the last list. Shares move by
 # their region's shock times their beta to MSCI World (5 years, weekly, half-way to 1; no company-specific
 # shock); funds by region from their last known holdings; bonds by duration and convexity (approximate).
 # Every input says whether it is set here, inferred, or unchanged. The sum of the single effects
-# (sensitivities) plus a reported remainder must give the full result.
+# (sensitivities) plus a reported remainder is the full result.
 #
 # PART 4, WHAT THE SHARES WOULD HAVE TO EARN: extra return a year of the companies, before costs, at which
 # the middle portfolio (a) ends level with P0, (b) ends EUR 20,000 ahead in real terms (the M2-07 hurdle, as
@@ -54,7 +64,8 @@
 # after a run, a new version of this file is registered first.
 # 1. A 20% stock part gives the middle results of step 5.8.
 # 2. In each crisis the parts of the loss add up to the loss.
-# 3. A shock's single effects plus the reported remainder give the full result.
+# 3. A shock's single effects plus the reported remainder are the full result (an identity; the valuation
+#    itself is tested against hand-worked cases in tests/test_crises.py).
 # 4. In "bonds stop protecting" the correlation is the one asked for, and return and volatility of the
 #    bonds are unchanged (over the whole period, weekly).
 # 5. More extra return never lowers the middle result.
@@ -89,16 +100,21 @@ paths:
     - {id: "Ten years of high inflation", years: 10, inflation: 0.04, bonds: -0.03}
     # The 2007-09 falls (and rises) of all shares are half as large again.
     - {id: "Financial crisis, half as deep again", crisis: "Financial crisis 2007-09", times: 1.5}
-    # The dollar loses 3% a year against the euro for ten years (26% in all); emerging markets half of it.
-    - {id: "Dollar slides for ten years", years: 10, dollar: -0.03, emerging_part: 0.5}
-    # The ten largest companies of each list lag all others by 10 points a year for ten years. The index
-    # loses that times their weight among all companies on the list.
-    - {id: "Giants fall behind", years: 10, giants: 10, lag: -0.10}
+    - {id: "Financial crisis, half as deep again, as happened", crisis: "Financial crisis 2007-09", times: 1.5,
+       as_happened: true}
+    # The dollar loses 3% a year against the euro in the last ten years (26% in all); emerging markets half
+    # of it. Then the opposite.
+    - {id: "Dollar slides for ten years", years: 10, last: true, dollar: -0.03, emerging_part: 0.5}
+    - {id: "Dollar climbs for ten years", years: 10, last: true, dollar: 0.03, emerging_part: 0.5}
+    # The ten largest companies of each list lag all others by 10 points a year in the last ten years. The
+    # world fund loses that times their weight among all companies on the list (approximate). Then the opposite.
+    - {id: "Giants fall behind", years: 10, last: true, giants: 10, lag: -0.10}
+    - {id: "Giants pull ahead", years: 10, last: true, giants: 10, lag: 0.10}
     # Bonds move with shares (weekly correlation 0.6 instead of about 0), same return and volatility.
     - {id: "Bonds stop protecting", bond_correlation: 0.6}
-    # 30% of each company's own risk is one shared movement that spreading does not remove; it adds
-    # up to zero over the period.
-    - {id: "Companies fall together", shared_own_risk: 0.3, seed: 59}
+    # 30% of each company's own risk is one shared random movement that spreading does not remove, with an
+    # average of zero. 50 random paths with 40 portfolios each; the bands are over all of them.
+    - {id: "Companies move together", shared_own_risk: 0.3, seed: 59, draws: 50}
     # Persistent negative alpha is part 4: the picks earn 1, 2 or 4 points a year less than the market.
 
 extra_return: [-0.04, -0.02, -0.01, 0.01, 0.02, 0.04, 0.08]
@@ -127,10 +143,14 @@ shocks:
       rates: {EUR: 0.02, USD: 0.02}
     - id: "Dollar loses a quarter"
       currencies: {USD: -0.25, emerging: -0.125}
+    - id: "Dollar gains a quarter"
+      currencies: {USD: 0.25, emerging: 0.125}
     - id: "All foreign currencies lose a fifth"
       currencies: {USD: -0.20, JPY: -0.20, GBP: -0.20, emerging: -0.20, other: -0.20}
     - id: "The ten largest companies halve"
       giants: -0.50
+    - id: "The ten largest companies gain half"
+      giants: 0.50
   # Companies of the stock part that go to zero overnight, everything else unchanged.
   companies_lost: [1, 2, 3]
 
