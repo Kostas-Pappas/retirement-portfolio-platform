@@ -41,7 +41,7 @@ From 2005 (P0: EUR 1,270,000) the picture is the same; the ranges are 1,133 to 1
 * **Hurdle alpha, for intuition only:** with the tracking error as happened, equal amounts, from 2015: 0.9% a year for 10 companies, 0.8% for 15, 0.7% for 20, 0.6% for 30. The hurdle that counts is the one on the shortfall measure (step 5.11).
 * Costs of trading the shares: about 0.13% of the sleeve a year. Holding rule, drift, larger companies and double costs change little.
 
-The study was repeated on 2026-12-26 after the corrections of step 5.4b (shares that became worthless, companies with two listings, returns across gaps). Same plan. Middle results moved by EUR 300 or less from 2015 and by up to 1,000 from 2005; no conclusion changed. The figures above are those of the repeat.
+The study was repeated on 2026-12-26 after the corrections of step 5.4b (shares that became worthless, companies with two listings, returns across gaps). Same plan. With zero alpha and equal amounts the middle results moved by EUR 300 or less from 2015 and by up to 1,900 from 2005; as happened by up to 1,600 (2,700 with weights by size). No conclusion changed. The figures above are those of the repeat.
 
 ## Assumptions and limits
 - One past. The percentages count draws, they are not chances for the future.
