@@ -20,7 +20,9 @@ Two ways to follow the money: one growth series when nothing is taxed and there 
 ## Result
 Run on 2026-12-26 on plan version 2, SHA-256 `7431465e…3c20`, assumptions `a2e0beff…274c`, paths of the step 5.10 file `e19f1579…6dc8`: 886 of 886 checks pass. A second calculation with other code and other random numbers agrees (P0, fixed, 30 years: 29.4 and 28.5% against 28.9%).
 
-**Nothing is selected.** The figures below are the middle regional case with fat tails, EUR 16,000 a year (4%), need 70%, unless something else is said. Amount, need and horizon are assumed, not agreed with the client.
+**Nothing is selected, and this is not the client's plan.** The requirements plan 20 years of growth first and spending only after that, as an option. Here spending starts today from EUR 400,000, as a test of what the money can carry.
+
+The figures below are the middle regional case with fat tails, EUR 16,000 a year (4%), need 70%, unless something else is said. Amount, need and horizon are assumed, not agreed with the client.
 
 Chance of not being able to pay the need, P0 (in brackets: blocks of our own history):
 
@@ -41,11 +43,12 @@ Chance of not being able to pay the need, P0 (in brackets: blocks of our own his
 
 * **The spending rule matters more than the portfolio.** Guardrails bring P0 from 29% to 10%. The price: spending under the start in half of all years, in the middle path down to the need of EUR 11,200 at some point, EUR 14,300 a year on average.
 * **A percentage of the balance never runs out but misses the need on 66% of the paths**: a positive balance is not success.
-* **M2-07 at 30 years.** Fixed amount: only 40% shares pass in all three regional cases; 50% shares and 40% rising to 80% pass in one. At 20 and 25 years also 50% shares and both rising glide paths pass in all three. Guardrails, 30 years: 40, 50 and 60% shares, both rising paths and 72% falling to 40% pass in all three. Guardrails at 20 years: not attainable, P0 misses on fewer than 2% of the paths.
+* **M2-07 at 30 years.** Fixed amount: only 40% shares pass in all three regional cases; 50% shares and 40% rising to 80% pass in one. The 5th percentile of wealth is zero for both sides there, so that condition does not bind and the pass rests on misses and missed euros. At 20 and 25 years also 50% shares and both rising glide paths pass in all three, at 25 years 60% shares as well. Guardrails, 30 years: 40, 50 and 60% shares, both rising paths and 72% falling to 40% pass in all three. Guardrails at 20 years: not attainable, P0 misses on fewer than 2% of the paths.
 * **Fewer shares are safer only up to about 30 years.** At 35 years 40% shares fail more often than P0 (43% against 38%, fixed amount), and in the financial-repression scenario already at 30 years (64% against 52%).
 * **A cash bucket did not help**: 10% cash spent first gives 29.3% against 28.9%.
 * **The first ten years decide.** In the worst fifth of the paths by return of the first ten years the fixed amount fails on 87%, in the best fifth on 0.5%. That return alone goes with 75% of the differences in the largest amount.
-* **Individual shares without skill never pass**, in no regional case, horizon, number of companies or method. A 20% part raises the chance of a miss by 0.7 to 1.2 points at 30 years. To pass, a 20% part needs about 1.2 to 1.4% a year of extra return before costs (tested: +1% fails, +2% passes); a 5% part passes at none of the returns tested.
+* **Individual shares without skill never pass**, in no regional case, horizon, number of companies or method. A 20% part raises the chance of a miss by 0.7 to 1.2 points at 30 years. To pass, a 20% part needs about 1.2 to 1.4% a year of extra return before costs with a fixed amount (tested: +1% fails, +2% passes; only 20 companies are confirmed with blocks of our own history, 10, 15 and 30 were not tested that way) and 1.7 to 2.3% with guardrails; a 5% part passes at none of the returns tested.
+* **The tax case matters** (30 years, fixed amount). If UCITS funds are taxed on gains (`TAX-UCITS-DENIED`), 50% shares miss more often than P0 (34.6% against 34.1%) and a 20% stock part no longer misses more often (33.9%, a difference within the noise). It still fails the hurdle. The tax adviser has confirmed neither case.
 
 ## Hurdle for a stock share (binding, M2-07)
 Extra return a year before costs with a fixed amount, three regional cases, 10 to 30 companies:
