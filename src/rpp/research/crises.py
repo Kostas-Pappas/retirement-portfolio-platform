@@ -34,7 +34,7 @@ from rpp.research.sleeves import (
     load_sleeves,
     sleeve_figures,
 )
-from rpp.scenarios.paths import YEAR, PathCase, World, change
+from rpp.scenarios.paths import YEAR, PathCase, World, change, own_spread
 from rpp.scenarios.shocks import EFFECTS, Bond, Shares, Shock, betas
 from rpp.storage.runs import StagedRun
 from rpp.universe.etf.withholding import EXCHANGE_COUNTRY
@@ -78,6 +78,7 @@ class CrisisStudy:
     liquidity: Mapping[str, float]
     limits: Mapping[str, float]
     known: Mapping[str, Mapping[int, float]]
+    note: str = ""  # what the reader must know about the plan
 
     def __post_init__(self) -> None:
         most = self.base.control[self.base.stand_in]
@@ -131,6 +132,7 @@ def load_crises(path: Path) -> CrisisStudy:
         shocks=[Shock(**d) for d in s["cases"]],
         companies_lost=[int(n) for n in s["companies_lost"]], liquidity=raw["liquidity"],
         limits=raw["limits"], known=raw["known_from_step_5_8"],
+        note=str(raw.get("note", "")),
     )  # fmt: skip
 
 
@@ -572,6 +574,10 @@ def _hypothetical(
         out["paths"].append({"case": pc.id, "stock_share": 0.0, "companies": 0, **bands(a)})
         if pc.bond_correlation is not None:
             out["bond_correlation"] += _bond_checks(study, m, win, pc, w0, check)
+        if pc.shared_own_risk is not None:
+            _, sd = own_spread(m.panel, base.ret, m.index, win.start, pc.own_risk_min_weeks)
+            check(win.id, "7 largest own spread of a company, a week", float(np.max(sd)),
+                  study.limits["largest_own_spread"])  # fmt: skip
 
         rm = _matched(win, x, w0)
 
@@ -953,6 +959,7 @@ def _markdown(rep: CrisisReport, source: str) -> str:
         f"- Source: {source}.",
         "- **Nothing is selected here.** No stock share and no number of companies is recommended; "
         "steps 5.10 and 5.11 are still to come.",
+        *([f"- {s.note}"] if s.note else []),
         f"- Bands: middle result (10th to 90th percentile) of {s.base.sleeves:,} random portfolios "
         f"(hypothetical paths: {s.path_sleeves:,}). They count draws, they are not chances for the "
         "future. After costs, dividend tax and fund fees; real = euro-area HICP.",
