@@ -1,7 +1,12 @@
 # Step 5.11: spending from the portfolio. How long does the money last, how much can be spent, and does a part in
 # individual shares help or harm? (E-09, M2-07, M2-08; PK's decision D5-27 of 2026-12-26.)
 #
-# VERSION 1. WRITTEN BEFORE THE RESULTS (M2-08). Known when written: the results of steps 5.6 to 5.10. No spending had
+# VERSION 2 (2026-12-26), after the independent review of version 1, which was never run. WRITTEN BEFORE THE RESULTS
+# (M2-08). Changes: the verdict follows the frozen wording of M2-07, version 1's stricter reading is shown beside it;
+# verdicts for 20 and 25 years too; the portfolio with the smallest shortfall (E-09); checks that more spending or more
+# years never help; clearer words and more columns in the report. Portfolios, rules, amounts and paths are the same.
+#
+# Known when written: the results of steps 5.6 to 5.10. No spending had
 # been simulated apart from the unit tests on invented numbers. The market paths alone were drawn once, to see that they
 # pass their checks (738 of 738); no portfolio and no payment was worked out on them.
 #
@@ -10,13 +15,16 @@
 # PATHS: as in step 5.10 (its study file and its assumptions, unchanged), but 35 years long. After year 15 the long-run
 # assumptions hold. 10,000 paths for each of four kinds of surprises and seven cases.
 #
-# SPENDING IS AN ASSUMPTION: the client's needs are not known (A-03). Money is paid out monthly from the first month,
+# SPENDING, NEED AND HORIZON ARE ASSUMED, NOT AGREED: the client's needs are not known (A-03). PK was asked for them on
+# 2026-12-26; new figures would need a new version. Money is paid out monthly from the first month,
 # the hardest start for the order of returns. Starting amounts: 3 to 5% of EUR 400,000 a year, in euros of today.
 # The NEED is 70% of the starting amount; the rest is the wish. No other income. The need is never cut without saying
 # so: what cannot be paid is counted as missed.
 #
 # MAIN READING: EUR 16,000 a year (4%) for 30 years, need EUR 11,200, fixed real amount, fat tails, beside it blocks of
-# our own history. 30 years because the client's age is not known and E-09 asks for more than 20; 15, 20, 25 and 35 are
+# our own history. With this rule the full amount is paid until the money is gone. So the main verdict is about RUNNING
+# OUT OF MONEY, and the size of the need changes almost nothing; it matters for the other rules only.
+# 30 years because the client's age is not known and E-09 asks for more than 20; 15, 20, 25 and 35 are
 # shown for everything.
 #
 # RULES (E-09), all with the same starting amount and need:
@@ -26,23 +34,32 @@
 #   money;
 # * guardrails: last year's real amount. If it is more than 1.2 times the starting percentage of the balance, it is cut
 #   by 10%, never below the need; if less than 0.8 times, raised by 10%.
+# A year with less spending in which the need was paid is counted apart from a year in which it was not.
 # "Fewer paths with a miss" is no gain if it takes cuts the client cannot live with. So the cuts are shown beside it.
 #
 # PORTFOLIOS as in step 5.10, with these changes. Glide paths run for 20 years and then stay. A new one rises from 40
 # to 80%. Cash reserves come in two kinds. C10: 10% cash, rebalanced each quarter like everything else. R10 and R60:
 # the cash is spent first and filled up only while the rest of the portfolio is no more than 10% below its highest
-# value. That is the usual idea of a cash bucket, and it lets the part in shares move.
+# value (in nominal euros, payments left out). That is the usual idea of a cash bucket, and it lets the part in shares
+# move.
 #
 # JUDGED (M2-07, mode with withdrawals), main reading, against P0 on the same paths, fat tails, each regional case:
-# PASS if the chance of missing the need falls by at least 2 points (the LOWER end of the 90% interval, as D5-19 (b)
-# does for wealth), AND the 5th percentile of real wealth at the end is not lower, AND the average euros missed over all
+# PASS, as frozen in M2-07, if the chance of missing the need falls by at least 2 points (central figure, and the 90%
+# interval above 0), AND the 5th percentile of real wealth at the end is not lower, AND the average euros missed over all
 # paths are not more (for both: lower end of the interval not below 0).
-# FAIL if the upper end of any of the three intervals misses. Otherwise INCONCLUSIVE, which is not a pass.
+# FAIL if the central figure is under 2 points or the upper end of an interval of the other two is below 0. Otherwise
+# INCONCLUSIVE, which is not a pass.
+# CLEAR PASS, shown beside it: the LOWER end of the interval reaches 2 points too, as D5-19 (b) asks for wealth. PK set
+# that only for the EUR 20,000, so it does not decide here.
+# If the 5th percentile of wealth is zero for both, it is "not lower" and does not bind. Those rows are marked, and the
+# euros missed in the worst 5% of the paths are shown beside them.
+# THE HORIZON of M2-07 is the agreed one, and none is agreed. 30 years is the main reading; the verdicts for 20 and 25
+# years are given too.
 # If P0 misses the need on fewer than 2% of the paths, the test is NOT ATTAINABLE. It is not made easier afterwards.
 # A pass that the blocks of our own history do not give in the same case is NOT ROBUST and does not count.
 # For a part in individual shares THE VERDICT IS THE ONE AT ZERO EXTRA RETURN. The smallest extra return with a pass is the
 # binding hurdle. The same is worked out for guardrails, but that verdict is only shown.
-# Caution: 20 other portfolios are judged as well. A pass among so many is a candidate, not a proof.
+# Caution: 16 other portfolios are judged as well, at three horizons. A pass among so many is a candidate, not a proof.
 #
 # ALSO SHOWN
 # * the largest fixed amount that lasts with 95, 90, 75 and 50% probability, for each horizon, and the one that also
@@ -50,9 +67,15 @@
 # * the same for the other rules, by search, with the cuts it takes;
 # * the order of returns: misses by the first ten years' real return of P0; how far the largest spending differs between
 #   paths with the same 30-year return; and a fall of all shares by 40% in the first year, year 11 or year 21, without
-#   a recovery;
-# * flexibility: need of 50, 85 and 100%, other guardrails, and a pension of EUR 4,000 a year from year 11;
+#   a recovery and with bonds unchanged: a hypothetical end-point test without a probability;
+# * flexibility: need of 50, 85 and 100% (not for the fixed rule), other guardrails, and a pension of EUR 4,000 a year
+#   from year 11;
 # * the target calculator: earliest start, amount to pay in, constant real return needed;
+# * the portfolio with the smallest shortfall: among those that meet the need with 95 or 90% probability, the one with the
+#   fewest euros missed in the worst 5% of the paths; equal ones by fewer misses, then by more left in the worst 5%.
+#   "Not feasible under these assumptions" where none does, with the largest amount that would be. "Model-sensitive" where
+#   the blocks of our own history or other random numbers do not meet the probability. An answer to an assumed need, not
+#   a selection;
 # * what would have happened from 2000, 2007 and 2010 with the real months. One path each, not a test. No fund costs taken
 #   off: part of the history is that of funds.
 #
@@ -66,7 +89,7 @@ years: [15, 20, 25, 30, 35]
 spending:
   rates: [0.03, 0.035, 0.04, 0.045, 0.05]   # of the capital at the start, a year
   need: 0.70                                # part of the starting amount
-main: {rate: 0.04, years: 30, rule: fixed}
+main: {rate: 0.04, years: 30, rule: fixed, verdict_years: [20, 25, 30]}
 rules:
   - {id: fixed, label: "Fixed real amount", kind: fixed}
   - {id: percent, label: "Percentage of the balance", kind: percent}
@@ -113,3 +136,5 @@ as_happened: {starts: [2000-01, 2007-11, 2010-01], portfolios: [S50, P0, S90, G5
 
 limits:
   average_growth: 0.004     # first ten years, averages known, each asset, EVERY method, own history included
+  fewer_misses: 0.002       # rules other than fixed: a higher rate may give this many fewer misses. Fixed: none at all.
+                            # More years never give fewer, for any rule, and never a larger amount (nothing kept)

@@ -274,6 +274,7 @@ def outcome_summary(o: Outcome, years: int, b: Budget, capital: float) -> dict[s
     cut = spent < CUT * b.start
     runs = longest_run(cut.astype(float))
     lowest = spent.min(1)
+    cut_only = cut & (missed == 0)  # less than at the start, but the need is paid
     out = {
         "miss": float(bad.mean()),
         "missed_eur": float(lost.mean()),
@@ -282,6 +283,9 @@ def outcome_summary(o: Outcome, years: int, b: Budget, capital: float) -> dict[s
         "first_miss_p50": float(np.median(first)) if bad.any() else np.nan,
         "below_start": float(cut.any(1).mean()),
         "years_below_start": float(cut.mean()),
+        "cut_need_paid": float(cut_only.any(1).mean()),
+        "years_cut_need_paid": float(cut_only.mean()),
+        "years_missed": float((missed > 0).mean()),
         "longest_below_start_p50": float(np.median(runs)),
         "longest_below_start_p90": float(np.percentile(runs, 90)),
         "spent_p50": float(np.median(spent.mean(1))),

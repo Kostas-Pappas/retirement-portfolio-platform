@@ -45,6 +45,7 @@ from rpp.simulation.assumptions import (
 from rpp.simulation.generator import Markets, Method
 from rpp.simulation.policies import STOCKS, Plan
 from rpp.simulation.spending import (
+    FIXED,
     GUARDRAILS,
     Account,
     Budget,
@@ -65,6 +66,8 @@ from rpp.storage.hashing import sha256_file
 from rpp.storage.runs import StagedRun
 
 UNATTAINABLE = "not attainable"
+FEASIBLE, SENSITIVE, INFEASIBLE = "yes", "model-sensitive", "not feasible under these assumptions"
+OTHER_PATHS = "other_seed"  # the sensitivity on independent paths
 WORLD_LINES = (*SHARES, "world", "world_hedged", "few_us", STOCKS)
 SEARCH_STEPS = 12
 
@@ -80,6 +83,7 @@ class SpendingStudy:
     main_rate: float
     main_years: int
     main_rule: str
+    verdict_years: tuple[int, ...]
     rules: tuple[Rule, ...]
     hurdle: float
     some: tuple[str, ...]
@@ -92,6 +96,7 @@ class SpendingStudy:
     starts: tuple[pd.Timestamp, ...]
     happened: tuple[str, ...]
     average_growth: float
+    fewer_misses: float
 
     @property
     def blocks(self) -> set[str]:
@@ -123,7 +128,8 @@ def load_spending(path: Path) -> SpendingStudy:
         id=str(d["id"]), base_file=base_file, base=base, years=tuple(d["years"]),
         rates=tuple(d["spending"]["rates"]), need=float(d["spending"]["need"]),
         main_rate=float(d["main"]["rate"]), main_years=int(d["main"]["years"]),
-        main_rule=str(d["main"]["rule"]), rules=tuple(Rule(**r) for r in d["rules"]),
+        main_rule=str(d["main"]["rule"]), verdict_years=tuple(d["main"]["verdict_years"]),
+        rules=tuple(Rule(**r) for r in d["rules"]),
         hurdle=float(d["hurdle"]["miss"]), some=tuple(d["some"]), chances=tuple(d["chances"]),
         keep=tuple(d["keep"]), crash_fall=float(d["crash"]["fall"]),
         crash_months=tuple(d["crash"]["months"]), flexibility=tuple(d["flexibility"]),
@@ -131,9 +137,14 @@ def load_spending(path: Path) -> SpendingStudy:
         starts=tuple(pd.Timestamp(str(x)) for x in d["as_happened"]["starts"]),
         happened=tuple(d["as_happened"]["portfolios"]),
         average_growth=float(d["limits"]["average_growth"]),
+        fewer_misses=float(d["limits"]["fewer_misses"]),
     )  # fmt: skip
     if study.main_rate not in study.rates or study.main_years not in study.years:
         raise ValueError("the main reading must be among the rates and years")
+    if study.main_years != max(study.verdict_years) or not set(study.verdict_years) <= set(
+        study.years
+    ):
+        raise ValueError("the main horizon must be the longest one judged")
     study.rule(study.main_rule)
     for p in (*study.some, *study.happened):
         base.plan(p)
@@ -141,15 +152,15 @@ def load_spending(path: Path) -> SpendingStudy:
 
 
 def judge(row: Mapping[str, float], p0_miss: float, hurdle: float) -> str:
-    """M2-07 with withdrawals: only a clear answer counts, in all three figures."""
+    """M2-07 with withdrawals, as frozen: the central figure reaches the hurdle and its interval
+    is above 0; for the two guardrails only a clear answer counts."""
     if p0_miss < hurdle:
         return UNATTAINABLE
-    if (row["miss_gain_low"] >= hurdle and row["end_p5_gain_low"] >= 0
-            and row["missed_gain_low"] >= 0):  # fmt: skip
-        return PASS
-    if (row["miss_gain_high"] < hurdle or row["end_p5_gain_high"] < 0
+    if (row["miss_gain"] < hurdle or row["end_p5_gain_high"] < 0
             or row["missed_gain_high"] < 0):  # fmt: skip
         return FAIL
+    if row["miss_gain_low"] > 0 and row["end_p5_gain_low"] >= 0 and row["missed_gain_low"] >= 0:
+        return PASS
     return OPEN
 
 
@@ -195,13 +206,14 @@ class Book:
 
     def compare(
         self, items: Iterable[Item], rules: Sequence[Rule], b: Budget, *, tax: str | None = None,
-        rm: Mapping[Any, dict[str, Outcome]] | None = None,
+        rm: Mapping[Any, dict[str, Outcome]] | None = None, horizons: Sequence[int] = (),
     ) -> list[dict[str, Any]]:  # fmt: skip
-        """Each plan with each rule over the main horizon, against P0 with the same rule."""
-        years = self.study.main_years
+        """Each plan with each rule, against P0 with the same rule; main horizon unless given."""
+        years = self.study.main_years  # the longest one judged
+        spans = tuple(horizons) or (years,)
         own = self.account(self.study.base.plan(CONTROL), tax=tax)
         p0 = {r.id: self.spend(own, r, b, years) for r in rules}
-        p0_miss = {k: self.summary(o, b, years)["miss"] for k, o in p0.items()}
+        base = {(k, y): self.summary(o, b, y) for k, o in p0.items() for y in spans}
 
         def one(item: Item) -> list[dict[str, Any]]:
             keys, p, extra = item
@@ -209,15 +221,20 @@ class Book:
             rows = []
             for r in rules:
                 o = self.spend(acc, r, b, years)
-                row = {**keys, "rule": r.id, **self.summary(o, b, years),
-                       **paired_outcomes(o, p0[r.id], years, self.run.picks)}  # fmt: skip
-                row["verdict"] = judge(row, p0_miss[r.id], self.study.hurdle)
-                key = (keys.get("stock_share"), keys.get("companies"))
-                if rm and key in rm:
-                    other = self.summary(rm[key][r.id], b, years)
-                    row["miss_gain_rm"] = other["miss"] - row["miss"]
-                    row["end_p5_gain_rm"] = row["end_p5"] - other["end_p5"]
-                rows.append(row)
+                for y in spans:
+                    row = {**keys, "rule": r.id, "years": y, **self.summary(o, b, y),
+                           **paired_outcomes(o, p0[r.id], y, self.run.picks)}  # fmt: skip
+                    was, hurdle = base[r.id, y], self.study.hurdle
+                    row["verdict"] = judge(row, was["miss"], hurdle)
+                    row["clear"] = row["verdict"] == PASS and row["miss_gain_low"] >= hurdle
+                    row["worst5_p0"] = was["missed_eur_worst5"]
+                    row["end_p5_binds"] = max(row["end_p5"], was["end_p5"]) > 0
+                    key = (keys.get("stock_share"), keys.get("companies"))
+                    if rm and key in rm:
+                        other = self.summary(rm[key][r.id], b, y)
+                        row["miss_gain_rm"] = other["miss"] - row["miss"]
+                        row["end_p5_gain_rm"] = row["end_p5"] - other["end_p5"]
+                    rows.append(row)
             return rows
 
         return [row for rows in self.run.pool.map(one, items) for row in rows]
@@ -277,10 +294,15 @@ def run_spending(
         {"rate": r, **{f"{y} years": break_even(r, y) for y in study.years}} for r in study.rates
     ])  # fmt: skip
     t["stocks"] = pd.concat(
-        [confirmed(base, g) for _, g in t["stocks"].groupby("rule", sort=False)]
+        [confirmed(base, g) for _, g in t["stocks"].groupby(["rule", "years"], sort=False)]
     ).reset_index(drop=True)
     t["compare"] = _confirm_portfolios(study, t["compare"])
+    for k in ("compare", "stocks"):
+        t[k]["clear"] &= t[k]["verdict"].isin([PASS, ALONE])
     t["needed"] = _needed(study, t["stocks"])
+    t["lowest_risk"] = _lowest_risk(study, t["portfolios"], t["other_paths"], t["largest"])
+    _monotone(study, run, t["portfolios"], t["largest"])
+    t["checks"] = pd.DataFrame(run.rows["checks"])
     return SpendingReport(study, a, x.capital_eur, t)
 
 
@@ -291,6 +313,62 @@ def _average_growth(study: SpendingStudy, run: Run, m: Method, case: Case, known
         got = float(np.expm1(np.log(known.growth[k][:, :first]).mean() * 12))
         run.check(f"{m.id}, {case.id}", f"{k}: average growth, first ten years",
                   got - case.first[k], -study.average_growth, study.average_growth)  # fmt: skip
+
+
+def _monotone(study: SpendingStudy, run: Run, port: pd.DataFrame, largest: pd.DataFrame) -> None:
+    """More spending or more years never help. The searches need the first."""
+    keys = ["method", "case", "portfolio", "rule"]
+    for (m, case, rid), g in port.groupby(["method", "case", "rule"], sort=False):
+        where, r = f"{m}, {case}", study.rule(str(rid))
+        by_year = g.sort_values("years").groupby([*keys, "rate"])["miss"].diff().min()
+        run.check(where, f"{rid}: misses never fall with the years", float(by_year), 0.0, 1.0)
+        if g["rate"].nunique() > 1:
+            # With a fixed amount this holds on every path. Steps and averages can break it on a few
+            least = 0.0 if r.kind == FIXED else -study.fewer_misses
+            by_rate = g.sort_values("rate").groupby([*keys, "years"])["miss"].diff().min()
+            run.check(where, f"{rid}: misses never fall with the rate", float(by_rate), least, 1.0)
+    chances = [f"{c:.0%}" for c in study.chances]
+    spend_all = largest[largest["keep"] == 0].sort_values("years")
+    for (m, case), g in spend_all.groupby(["method", "case"], sort=False):
+        most = float(g.groupby("portfolio")[chances].diff().max().max())
+        run.check(f"{m}, {case}", "largest amount never rises with the years", most, -1e9, 0.0)
+
+
+def _lowest_risk(
+    study: SpendingStudy, port: pd.DataFrame, other: pd.DataFrame, largest: pd.DataFrame
+) -> pd.DataFrame:
+    """E-09: among the portfolios that meet the need with the chance asked for, the one with the
+    fewest euros missed in the worst 5% of the paths (then fewest misses, then most left)."""
+    base, rows = study.base, []
+    port = port[port["case"] == base.middle_case]
+    at = ["rule", "rate", "years"]
+    second = port[port["method"] == base.second_method].set_index([*at, "portfolio"])["miss"]
+    paths = other.set_index([*at, "portfolio"])["miss"]
+    most = largest[(largest["case"] == base.middle_case) & (largest["keep"] == 0)
+                   & (largest["method"] == base.main_method)]  # fmt: skip
+    for k, g in port[port["method"] == base.main_method].groupby(at, sort=False):
+        for c in study.chances[:2]:
+            row: dict[str, Any] = {**dict(zip(at, k, strict=True)), "chance": c}
+            ok = g[g["miss"] <= 1 - c].sort_values(
+                ["missed_eur_worst5", "miss", "end_worst5"], ascending=[True, True, False]
+            )
+            if ok.empty:
+                row |= {"feasible": INFEASIBLE, "portfolio": "", "miss": g["miss"].min()}
+            else:
+                best = ok.iloc[0]
+                pid = str(best["portfolio"])
+                again = {"miss_second": float(second[(*k, pid)]),
+                         "miss_other_paths": float(paths[(*k, pid)])}  # fmt: skip
+                holds = max(again.values()) <= 1 - c
+                row |= {"feasible": FEASIBLE if holds else SENSITIVE, "portfolio": pid,
+                        "meeting": len(ok), "miss": best["miss"],
+                        "missed_eur_worst5": best["missed_eur_worst5"], **again}  # fmt: skip
+            if study.rule(str(row["rule"])).kind == FIXED:
+                row["largest_amount"] = float(
+                    most.loc[most["years"] == row["years"], f"{c:.0%}"].max()
+                )
+            rows.append(row)
+    return pd.DataFrame(rows)
 
 
 def _judged(study: SpendingStudy) -> list[Rule]:
@@ -305,17 +383,7 @@ def _portfolios(
     rates = study.rates if full else (study.main_rate,)
 
     def one(p: Plan) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        acc = book.account(p)
-        out = []
-        for r in study.rules:
-            for rate in rates:
-                b = study.budget(capital, rate)
-                o = book.spend(acc, r, b)
-                out += [
-                    {**keys, "portfolio": p.id, "rule": r.id, "rate": rate, "years": y,
-                     **book.summary(o, b, y)}
-                    for y in study.years
-                ]  # fmt: skip
+        out = _outcomes(book, p, keys, rates)
         most = []
         if exact(book, p):
             of = book.prices(p)
@@ -334,8 +402,28 @@ def _portfolios(
         items: list[Item] = [({"portfolio": p.id}, p, None) for p in study.base.portfolios
                              if p.id != CONTROL]  # fmt: skip
         rows["compare"] += [
-            keys | r for r in book.compare(items, _judged(study), study.budget(capital))
+            keys | r
+            for r in book.compare(
+                items, _judged(study), study.budget(capital), horizons=study.verdict_years
+            )
         ]
+
+
+def _outcomes(
+    book: Book, p: Plan, keys: dict[str, Any], rates: Sequence[float]
+) -> list[dict[str, Any]]:
+    """Every rule, rate and horizon of one portfolio."""
+    study, acc, out = book.study, book.account(p), []
+    for r in study.rules:
+        for rate in rates:
+            b = study.budget(book.s.capital, rate)
+            o = book.spend(acc, r, b)
+            out += [
+                {**keys, "portfolio": p.id, "rule": r.id, "rate": rate, "years": y,
+                 **book.summary(o, b, y)}
+                for y in study.years
+            ]  # fmt: skip
+    return out
 
 
 def exact(book: Book, p: Plan) -> bool:
@@ -371,14 +459,14 @@ def _stocks(
                 ({"stock_share": w, "companies": n, "extra_return": extra}, with_stocks(p0, w), g)
                 for w in base.stock_shares
             ]
-            for r in book.compare(items, rules, b, rm=rm):
+            for r in book.compare(items, rules, b, rm=rm, horizons=study.verdict_years):
                 if not (case.regional and (full or confirms)):
-                    r["verdict"] = ""
+                    r["verdict"], r["clear"] = "", False
                 rows["stocks"].append(keys | r)
 
 
 def _confirm_portfolios(study: SpendingStudy, d: pd.DataFrame) -> pd.DataFrame:
-    keys = ["case", "portfolio", "rule"]
+    keys = ["case", "portfolio", "rule", "years"]
     second = d[d["method"] == study.base.second_method].set_index(keys)["verdict"].to_dict()
     out = d.copy()
     out["verdict"] = [
@@ -427,7 +515,9 @@ def _more_rules(book: Book, keys: dict[str, Any], rows: dict[str, list[dict[str,
             own = {k: d[k] for k in ("upper", "lower", "step") if k in d}
             b = study.budget(capital, **{k: d[k] for k in ("need", "income", "income_from")
                                          if k in d})  # fmt: skip
-            todo = [replace(guard, **own)] if own else study.rules
+            todo = [replace(guard, **own)] if own else list(study.rules)
+            if "need" in d:  # a fixed amount is paid in full until the money is gone
+                todo = [r for r in todo if r.kind != FIXED]
             for r in todo:
                 o = book.spend(acc, r, b, study.main_years)
                 out.append({**keys, "setting": d["id"], "label": d["label"], **item[0],
@@ -538,6 +628,11 @@ def _sensitivities(
         rows["sensitivities"] += [
             keys | r for r in book.compare(items, _judged(study), study.budget(s.capital))
         ]
+        if d["id"] == OTHER_PATHS:
+            for found in run.pool.map(
+                lambda p, book=book: _outcomes(book, p, {}, study.rates), base.portfolios
+            ):
+                rows["other_paths"] += found
         say(f"sensitivity {d['id']} done")
 
 
@@ -545,7 +640,7 @@ def _needed(study: SpendingStudy, d: pd.DataFrame) -> pd.DataFrame:
     """The binding hurdle: extra return at which a part in shares first passes."""
     rows = []
     d = d[(d["method"] == study.base.main_method)]
-    keys = ["rule", "case", "stock_share", "companies"]
+    keys = ["rule", "years", "case", "stock_share", "companies"]
     for k, g in d.groupby(keys, sort=False):
         g = g.sort_values("extra_return")
         e = g["extra_return"].to_numpy(float)
@@ -602,28 +697,50 @@ def _by(d: pd.DataFrame, index: Sequence[str], column: str, value: str, spec: st
     return table(p, {c: "" if c in index else spec for c in p.columns})
 
 
+def _verdicts(d: pd.DataFrame, index: Sequence[str]) -> pd.DataFrame:
+    """One column a horizon, with the chance of a miss."""
+    text = [f"{v}{'*' if c else ''} ({m:.1%})"
+            for v, c, m in zip(d["verdict"], d["clear"], d["miss"], strict=True)]  # fmt: skip
+    p = d.assign(text=text).pivot(index=list(index), columns="years", values="text").reset_index()
+    p.columns = pd.Index([f"{c} years" if isinstance(c, int) else str(c) for c in p.columns])
+    return p
+
+
 def _markdown(rep: SpendingReport, source: str) -> str:
     st, t, a, base = rep.study, rep.tables, rep.assumptions, rep.study.base
     b = st.budget(rep.capital)
     y, mid = st.main_years, base.middle_case
     checks = t["checks"]
     failed = checks[~checks["result"]]
-    port, comp, stock = t["portfolios"], t["compare"], t["stocks"]
+    port = t["portfolios"]
+    comp, stock = (
+        t[k].assign(
+            end_p5_guard=np.where(t[k]["end_p5_binds"], "binds", "does not bind"),
+            clear_pass=np.where(t[k]["clear"], "yes", ""),
+        )
+        for k in ("compare", "stocks")
+    )
+    spans = [f"{n} years" for n in st.verdict_years]
     main = port[(port["case"] == mid) & (port["rate"] == st.main_rate) & (port["years"] == y)]
-    own = {"miss": ".1%", "missed_eur": ",.0f", "first_miss_p50": ".0f", "below_start": ".0%",
-           "years_below_start": ".0%", "longest_below_start_p50": ".0f", "lowest_year_p50": ",.0f",
+    own = {"miss": ".1%", "missed_eur": ",.0f", "missed_eur_if_missed": ",.0f",
+           "missed_eur_worst5": ",.0f", "first_miss_p50": ".0f", "years_missed": ".0%",
+           "cut_need_paid": ".0%", "years_cut_need_paid": ".0%",
+           "longest_below_start_p50": ".0f", "lowest_year_p50": ",.0f",
            "lowest_year_p5": ",.0f", "spent_p50": ",.0f", "end_p5": ",.0f", "end_p50": ",.0f",
            "kept_all": ".0%", "kept_half": ".0%"}  # fmt: skip
     gap = {"miss": ".1%", "miss_gain": "+.1%", "miss_gain_low": "+.1%", "miss_gain_high": "+.1%",
            "missed_gain": ",.0f", "missed_gain_low": ",.0f", "missed_gain_high": ",.0f",
            "end_p5_gain": ",.0f", "end_p5_gain_low": ",.0f", "end_p5_gain_high": ",.0f",
-           "verdict": ""}  # fmt: skip
+           "end_p5_guard": "", "missed_eur_worst5": ",.0f", "worst5_p0": ",.0f",
+           "verdict": "", "clear_pass": ""}  # fmt: skip
     amounts = {f"{c:.0%}": ",.0f" for c in st.chances}
     judged = [r.id for r in _judged(st)]
     shares = stock[(stock["method"] == base.main_method) & (stock["verdict"] != "")]
     order = [PASS, ALONE, WEAK, OPEN, FAIL, UNATTAINABLE]
     counts = (
-        shares.groupby(["rule", "case", "extra_return", "verdict"]).size().unstack(fill_value=0)
+        shares.groupby(["rule", "years", "case", "extra_return", "verdict"])
+        .size()
+        .unstack(fill_value=0)
     )
     counts = counts.reindex(columns=order, fill_value=0).reset_index()
     proof = stock[(stock["method"] == base.second_method) & (stock["verdict"] != "")]
@@ -637,10 +754,15 @@ def _markdown(rep: SpendingReport, source: str) -> str:
         f"{sha256_file(st.base_file)}.",
         "- **Nothing is selected here.**",
         f"- Main reading: EUR {b.start:,.0f} a year from EUR {rep.capital:,.0f} for {y} years, "
-        f"need EUR {b.need:,.0f}, in euros of today, from the first month. The amounts are "
-        "assumptions: the client's needs are not known.",
+        f"need EUR {b.need:,.0f}, in euros of today, from the first month. **Amount, need and "
+        "horizon are ASSUMED, not agreed with the client.**",
         "- miss: paths on which the need is not paid at least once. missed_eur: average over ALL "
-        "paths. below_start: paths with a year below the starting amount. end: real wealth left.",
+        "paths; _if_missed: over the paths with a miss; _worst5: over the worst 5% of the paths. "
+        "years_missed: years in which the need was not fully paid. cut_need_paid: paths with a "
+        "year of less spending than at the start while the need was paid; years_: the part of all "
+        "years. end: real wealth left.",
+        "- With the fixed rule the full amount is paid until the money is gone, so a miss means "
+        "running out of money, whatever part of it is need.",
         "- The chances are those of the assumptions, not of the world. The four extra scenarios "
         "have no probability. Intervals cover the randomness of the paths only.",
         f"- Checks: {len(checks) - len(failed)} of {len(checks)} pass.",
@@ -668,13 +790,22 @@ def _markdown(rep: SpendingReport, source: str) -> str:
     out += ["", f"## The same by method, {mid}", "",
             _by(fixed[fixed["case"] == mid], ["portfolio"], "method", "miss", ".1%"),
             "", "## Other portfolios against P0 (M2-07)", "",
-            f"PASS needs {st.hurdle:.0%} fewer paths with a miss at the lower end of the interval, "
-            "no less left at the 5th percentile and no more euros missed. Not robust: a pass that "
-            f"{base.second_method} does not confirm. {base.main_method}:", ""]  # fmt: skip
+            f"PASS needs {st.hurdle:.0%} fewer paths with a miss (central figure, and the "
+            "interval above 0), no less left at the 5th percentile and no more euros missed. "
+            f"clear_pass: the lower end of the interval reaches {st.hurdle:.0%} too. Where the 5th "
+            "percentile is zero for both it does not bind, and only the missed euros protect the "
+            "client. "
+            f"Not robust: a pass that {base.second_method} does not confirm. The verdict is the "
+            f"one for {y} years; none of the horizons is agreed. {base.main_method}:",
+            ""]  # fmt: skip
     for rid in judged:
         out += [f"### {rid}", "",
-                table(comp[(comp["method"] == base.main_method) & (comp["rule"] == rid)],
-                      {"case": "", "portfolio": "", **gap}), ""]  # fmt: skip
+                table(comp[(comp["method"] == base.main_method) & (comp["rule"] == rid)
+                           & (comp["years"] == y)], {"case": "", "portfolio": "", **gap}), "",
+                "By horizon (* clear pass):", "",
+                table(_verdicts(comp[(comp["method"] == base.main_method) & (comp["rule"] == rid)],
+                                ["case", "portfolio"]),
+                      dict.fromkeys(["case", "portfolio", *spans], "")), ""]  # fmt: skip
     out += [
         "## Largest fixed amount a year, by probability", "",
         "keep: part of the capital left at the end, in real terms.", "",
@@ -690,10 +821,22 @@ def _markdown(rep: SpendingReport, source: str) -> str:
         f"### {first} probability, {y} years, by case and method", "",
         _by(big[(big["years"] == y) & (big["keep"] == 0)], ["method", "portfolio"], "case", first,
             ",.0f"),
+        "", "## Portfolio with the smallest shortfall that meets the chance asked for", "",
+        "The target calculator of E-09: among the portfolios of this study that meet the need with "
+        "this probability, the one with the fewest euros missed in the worst 5% of the paths. "
+        "**An arithmetic answer to an assumed need, not a selection.** Model-sensitive: "
+        f"{base.second_method} or other random numbers do not meet the probability. meeting: "
+        "number of portfolios that do. largest_amount: the most any portfolio can pay as a fixed "
+        f"amount with this probability. {base.main_method}, {mid}:", "",
+        table(t["lowest_risk"], {"rule": "", "rate": ".1%", "years": "", "chance": ".0%",
+              "feasible": "", "portfolio": "", "meeting": ".0f", "miss": ".1%",
+              "miss_second": ".1%", "miss_other_paths": ".1%", "missed_eur_worst5": ",.0f",
+              "largest_amount": ",.0f"}),
         "", "## Largest start for each rule, by search", "",
         f"The need ({st.need:.0%} of the start) is met with this probability for {y} years.", "",
         table(t["search"], {"method": "", "portfolio": "", "rule": "", "chance": ".0%",
-              "start": ",.0f", "rate": ".2%", "below_start": ".0%", "years_below_start": ".0%",
+              "start": ",.0f", "rate": ".2%", "cut_need_paid": ".0%",
+              "years_cut_need_paid": ".0%", "years_missed": ".0%",
               "lowest_year_p50": ",.0f", "lowest_year_p5": ",.0f", "spent_p50": ",.0f",
               "end_p50": ",.0f"}),
         "", "## The order of returns", "",
@@ -708,29 +851,34 @@ def _markdown(rep: SpendingReport, source: str) -> str:
               "largest_p5": ",.0f", "largest_p50": ",.0f", "largest_p95": ",.0f",
               **{k: ".0%" for k in t["order"].columns if k.startswith(("whole", "years_"))}}),
         "", f"### All shares fall by {st.crash_fall:.0%} in one month, without a recovery", "",
+        "A hypothetical end-point test without a probability; bonds unchanged.", "",
         _by(t["crash"], ["method", "rule", "portfolio"], "fall", "miss", ".1%"),
         "", "## Flexibility", "",
         table(t["flexibility"], {"method": "", "label": "", "portfolio": "", "rule": "",
-              "miss": ".1%", "missed_eur": ",.0f", "below_start": ".0%",
-              "years_below_start": ".0%", "lowest_year_p50": ",.0f", "lowest_year_p5": ",.0f",
+              "miss": ".1%", "missed_eur": ",.0f", "missed_eur_if_missed": ",.0f",
+              "cut_need_paid": ".0%", "years_cut_need_paid": ".0%", "years_missed": ".0%",
+              "lowest_year_p50": ",.0f", "lowest_year_p5": ",.0f",
               "spent_p50": ",.0f", "end_p5": ",.0f", "end_p50": ",.0f"}),
         "", "## Individual shares against P0 (M2-07)", "",
         f"Number of the {len(base.stock_shares) * len(base.tracking_error)} combinations of share "
         "and companies:", "",
-        table(counts, {"rule": "", "case": "", "extra_return": "+.0%", **dict.fromkeys(order, "")}),
+        table(counts, {"rule": "", "years": "", "case": "", "extra_return": "+.0%",
+                       **dict.fromkeys(order, "")}),
         "", "**The verdict on a stock share is the one at zero extra return.**", "",
         f"### {st.main_rule}, {mid}", "",
-        table(shares[(shares["case"] == mid) & (shares["rule"] == st.main_rule)],
+        table(shares[(shares["case"] == mid) & (shares["rule"] == st.main_rule)
+                     & (shares["years"] == y)],
               {"stock_share": ".0%", "companies": "", "extra_return": "+.0%", **gap,
                "miss_gain_rm": "+.1%", "end_p5_gain_rm": ",.0f"}),
         "", f"### {base.confirm_companies} companies with {base.second_method}", "",
-        table(proof, {"rule": "", "case": "", "stock_share": ".0%", "extra_return": "+.0%", **gap}),
+        table(proof, {"rule": "", "years": "", "case": "", "stock_share": ".0%",
+                      "extra_return": "+.0%", **gap}),
         "", "### Extra return needed a year, before costs", "",
         "miss_equal: as many misses as P0. miss_hurdle: the hurdle met by the central figure; _low:"
         " by the lower end of the interval. Empty: not reached between the smallest and largest "
         "one tested.", "",
-        table(t["needed"], {"rule": "", "case": "", "stock_share": ".0%", "companies": "",
-              "miss_equal": ".2%", "miss_hurdle": ".2%", "miss_hurdle_low": ".2%",
+        table(t["needed"], {"rule": "", "years": "", "case": "", "stock_share": ".0%",
+              "companies": "", "miss_equal": ".2%", "miss_hurdle": ".2%", "miss_hurdle_low": ".2%",
               "lowest_tested_pass": "+.0%"}),
         "", "## Taxes", "",
         table(t["taxes"], {"tax": "", "portfolio": "", "rule": "", "miss": ".1%",

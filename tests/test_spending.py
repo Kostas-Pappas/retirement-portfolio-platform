@@ -208,6 +208,12 @@ def test_summary_counts_misses_and_cuts() -> None:
     assert (s["miss"], s["first_miss_p50"], s["below_start"]) == (1, 4, 1)
     assert s["missed_eur"] == pytest.approx(20 * 8 / 12 + 20)
     assert (s["years_below_start"], s["longest_below_start_p50"]) == (0.4, 2)
+    assert (s["years_missed"], s["cut_need_paid"], s["years_cut_need_paid"]) == (0.4, 0, 0)
+    assert s["missed_eur_if_missed"] == s["missed_eur"] == pytest.approx(s["missed_eur_worst5"])
+    # A smaller need: the fourth year is cut, but its need is paid
+    b = Budget(30, 5)
+    late = outcome_summary(spend(account(ONE, g, FREE), level, FIXED, b, 100, 5), 5, b, 100)
+    assert (late["miss"], late["years_missed"]) == (1, 0.4)
     early = outcome_summary(o, 3, b, 100)
     assert (early["miss"], early["end_p50"], early["kept_all"]) == (0, pytest.approx(10), 0)
     np.testing.assert_array_equal(longest_run(np.array([[1, 1, 0, 1], [0, 0, 0, 0]])), [2, 0])
@@ -224,33 +230,35 @@ def test_gains_against_p0_are_positive_when_better() -> None:
     assert r["miss_gain_low"] <= r["miss_gain"] <= r["miss_gain_high"]
 
 
-def _row(miss: tuple[float, float], end: tuple[float, float], euros: tuple[float, float]) -> Any:
-    names = ("miss_gain", "end_p5_gain", "missed_gain")
-    return {f"{n}_{k}": v for n, x in zip(names, (miss, end, euros), strict=True)
-            for k, v in zip(("low", "high"), x, strict=True)}  # fmt: skip
+def _row(gain: float, low: float, end: tuple[float, float], euros: tuple[float, float]) -> Any:
+    names = ("end_p5_gain", "missed_gain")
+    return {"miss_gain": gain, "miss_gain_low": low} | {
+        f"{n}_{k}": v for n, x in zip(names, (end, euros), strict=True)
+        for k, v in zip(("low", "high"), x, strict=True)}  # fmt: skip
 
 
 @pytest.mark.parametrize(
-    ("miss", "end", "euros", "p0", "want"),
+    ("gain", "low", "end", "euros", "p0", "want"),
     [
-        ((0.021, 0.03), (0, 0), (1, 5), 0.10, PASS),
-        ((0.019, 0.03), (0, 0), (1, 5), 0.10, OPEN),
-        ((0.010, 0.019), (0, 0), (1, 5), 0.10, FAIL),
-        ((0.021, 0.03), (-5, -1), (1, 5), 0.10, FAIL),
-        ((0.021, 0.03), (-5, 1), (1, 5), 0.10, OPEN),
-        ((0.021, 0.03), (0, 0), (-5, -1), 0.10, FAIL),
-        ((0.021, 0.03), (0, 0), (1, 5), 0.019, UNATTAINABLE),
+        (0.020, 0.015, (0, 0), (1, 5), 0.10, PASS),  # frozen wording: the central figure decides
+        (0.020, 0.000, (0, 0), (1, 5), 0.10, OPEN),  # interval not above 0
+        (0.019, 0.015, (0, 0), (1, 5), 0.10, FAIL),
+        (0.025, 0.021, (-5, -1), (1, 5), 0.10, FAIL),
+        (0.025, 0.021, (-5, 1), (1, 5), 0.10, OPEN),
+        (0.025, 0.021, (0, 0), (-5, -1), 0.10, FAIL),
+        (0.025, 0.021, (0, 0), (-5, 1), 0.10, OPEN),
+        (0.015, 0.012, (0, 0), (1, 5), 0.019, UNATTAINABLE),
     ],
 )
-def test_only_a_clear_answer_passes(
-    miss: tuple[float, float], end: tuple[float, float], euros: tuple[float, float], p0: float,
+def test_the_verdict_follows_the_frozen_wording(
+    gain: float, low: float, end: tuple[float, float], euros: tuple[float, float], p0: float,
     want: str,
 ) -> None:  # fmt: skip
-    assert judge(_row(miss, end, euros), p0, 0.02) == want
+    assert judge(_row(gain, low, end, euros), p0, 0.02) == want
 
 
 def test_a_pass_of_a_portfolio_needs_the_second_method() -> None:
-    base = {"case": "c", "rule": "fixed"}
+    base = {"case": "c", "rule": "fixed", "years": 30}
     main, second = STUDY.base.main_method, STUDY.base.second_method
     d = pd.DataFrame([
         base | {"method": m, "portfolio": p, "verdict": v}
@@ -266,6 +274,8 @@ def test_the_plan_is_the_registered_one() -> None:
     want = {"world": 0.64, "emerging": 0.08, "bonds_eur": 0.20, "bonds_us_hedged": 0.08}
     assert p0 == pytest.approx(want)
     assert (STUDY.main_rate, STUDY.main_years, STUDY.main_rule) == (0.04, 30, "fixed")
+    assert STUDY.verdict_years == (20, 25, 30) and STUDY.hurdle == 0.02
+    assert len(STUDY.base.portfolios) == 17  # P0 and the 16 that are judged
     b = STUDY.budget(400_000)
     assert (b.start, b.need) == (16_000, pytest.approx(11_200))
     assert STUDY.base.months == 420
@@ -281,11 +291,12 @@ def _small() -> SpendingStudy:
         base, paths=400, draws=20, years=(5, 20),
         methods={k: v for k, v in base.methods.items() if k in keep}, stock_shares=(0.20,),
         extra_return=(0.0, 0.02), tracking_error={20: base.tracking_error[20]},
-        sensitivities=base.sensitivities[:1],
+        sensitivities=tuple(d for d in base.sensitivities if d["id"] == "other_seed"),
     )  # fmt: skip
     few = tuple(p for p in base.portfolios if p.id in {"S50", "P0", "AU10", "R10"})
     return replace(
-        STUDY, base=replace(base, portfolios=few), years=(5, 20), main_years=5, rates=(0.04, 0.2),
+        STUDY, base=replace(base, portfolios=few), years=(5, 20), main_years=20, rates=(0.04, 0.2),
+        verdict_years=(5, 20),
         main_rate=0.2, some=("S50", "P0", "R10"), crash_months=(6,),
         flexibility=(STUDY.flexibility[0], STUDY.flexibility[-1]),
         targets={"amounts": [16000], "years": 5, "pay_in_years": 3}, happened=("P0",),
@@ -330,7 +341,9 @@ def test_the_study_runs_from_end_to_end(
     miss = main.query("portfolio == 'P0' and years == 5 and rule == 'fixed' and rate == 0.2")
     assert (p0["50%"].to_numpy() > 0).all() and miss["miss"].between(0, 1).all()
     # Without a pension the need is missed at least as often
-    f = t["flexibility"].query("rule == 'fixed' and portfolio == 'P0'")
+    f = t["flexibility"]
+    assert "fixed" not in set(f.loc[f["setting"] == "need_50", "rule"])
+    f = f.query("rule == 'percent' and portfolio == 'P0'")
     f = f.pivot(index="method", columns="setting", values="miss")
     assert (f["need_50"] <= f["base"]).all()
     crash = t["crash"].query("rule == 'fixed' and portfolio == 'P0'")
@@ -338,7 +351,20 @@ def test_the_study_runs_from_end_to_end(
     assert (crash["year 1"] >= crash["none"]).all()
     assert "AU10" in set(t["portfolios"]["portfolio"])
     assert "AU10" not in set(t["largest"]["portfolio"])  # taxed: no closed form
+    assert set(t["compare"]["years"]) == set(t["stocks"]["years"]) == {5, 20}
+    # The main horizon does not depend on the shorter ones being reported
+    both = main.query("rule == 'fixed' and rate == 0.2").merge(
+        t["compare"].query("case == 'gap_narrows' and rule == 'fixed'"),
+        on=["method", "portfolio", "rule", "years"], suffixes=("", "_c"),
+    )  # fmt: skip
+    assert len(both) and (both["miss"] == both["miss_c"]).all()
+    checks = t["checks"].set_index("check")["result"]
+    assert checks.filter(like="never").all() and len(checks.filter(like="never")) > 8
+    least = t["lowest_risk"].query("rule == 'percent_floor' and rate == 0.2 and years == 20")
+    assert (least["feasible"] == "not feasible under these assumptions").all()
+    assert set(t["lowest_risk"]["feasible"]) >= {"yes"}
     s = t["stocks"].query("method == 'fat' and rule == 'fixed' and case == 'gap_narrows'")
+    s = s[s["years"] == 20]
     assert s.sort_values("extra_return")["missed_gain"].is_monotonic_increasing
     assert set(t["stocks"].loc[t["stocks"]["case"] == "stagflation", "verdict"]) == {""}
     text = spending_module._markdown(rep, "test")
