@@ -1,0 +1,99 @@
+# Published figures behind capital-markets.yaml (M2-06). Entered by Claude, checked again at the source on
+# 2026-12-26 (D5-27). Nothing here is read by the simulation.
+#
+# checked: publisher = read twice on the publisher's own page or document
+#          cross     = as above, and confirmed by a second document or by arithmetic
+#          second    = only seen on another site
+# eur: compound EUR return a year, before inflation. Conversion divides by (1 + yearly rise of the euro).
+publishers:
+  vanguard:
+    document: Vanguard Capital Markets Model forecasts, euro table
+    url: https://www.vanguardsouthamerica.com/en/home/insights/economic-market-outlook/vanguard-capital-markets-model-forecasts-2026
+    published: 2026-07-23
+    data: 2026-03-31
+    horizon_years: 10
+    definition: compound, before inflation, before tax and costs; the page gives ranges, the midpoint is used
+    caution: >-
+      Older than the others. The page heads the table "British euro" and says elsewhere that returns are in
+      dollar terms. US shares are 0.2 points HIGHER in euro than in dollars although the page expects the
+      dollar to fall. A newer euro table was not found.
+  vanguard_new:
+    document: Vanguard return forecasts, dollars
+    url: https://corporate.vanguard.com/content/corporatesite/us/en/corp/vemo/vemo-return-forecasts.html
+    published: 2026-12-15
+    data: 2026-10-31
+    horizon_years: 10
+    definition: as above, dollars
+  invesco:
+    document: Capital Market Assumptions Q3 2026, EUR
+    url: https://www.invesco.com/content/dam/invesco/emea/en/pdf/invesco-capital-market-assumption-eur.pdf
+    published: 2026-10-12
+    data: 2026-06-30
+    horizon_years: 10
+    definition: >-
+      compound and average returns both given; average = compound + half the variance, recalculated for every
+      row used; currency by interest-rate parity; buyback yield is NET of new shares; earnings growth is real
+      and inflation is added
+  jpmorgan:
+    document: 2027 Long-Term Capital Market Assumptions, press release and client presentation
+    url: https://www.prnewswire.com/news-releases/jp-morgan-releases-2027-longterm-capital-market-assumptions-projecting-7-0-return-for-6040-portfolio-over-10-15-years-302912421.html
+    second_url: https://cdn.prod.website-files.com/68b69f06d0ddb004d93a833b/6b06b32c8994183d96e63246_Looking-beyond-the-horizon-with-J-P-Morgan-Asset-Management.pdf
+    published: 2026-10-19
+    data: 2026-09-30
+    horizon_years: [10, 15]
+    definition: compound (stated for the balanced portfolio, not for each line), dollars, unhedged
+    conversion: its own euro path, 1.133 to 1.21 over 12.5 years = +0.53% a year
+  robeco:
+    document: Expected Returns 2027-2031
+    url: https://www.robeco.com/files/docm/docu-summary-expected-returns-2027-2031-en.pdf
+    second_url: https://www.robeco.com/en-int/media/press-release/robeco-publishes-expected-returns-2027-2031-the-great-rewiring
+    published: 2026-09-22
+    data: 2026-09
+    horizon_years: 5
+    definition: compound, EUR investor, base case; hedged only where stated
+    caution: five years, not ten
+  amundi:
+    document: Capital Market Assumptions 2026
+    url: https://research-center.amundi.com/files/nuxeo/dl/5c4c71be-baf1-4e0d-827a-ae400506af64?inline=
+    published: 2026-04-21
+    data: 2025-12-31
+    horizon_years: 10
+    definition: compound, local currency of each market, not EUR
+    caution: a year old; yields have risen since
+entries:
+  - {by: vanguard, item: world shares outside the euro area, index: MSCI ACWI ex EMU, currency: EUR, original: "4.4-6.4%", eur: 0.054, checked: publisher}
+  - {by: vanguard, item: US shares, index: MSCI US Broad Market, currency: EUR, original: "4.4-6.4%", eur: 0.054, checked: publisher}
+  - {by: vanguard, item: euro area shares, index: MSCI EMU, currency: EUR, original: "3.7-5.7%", eur: 0.047, checked: publisher}
+  - {by: vanguard, item: euro area bonds, currency: EUR, original: "3.0-4.0%", eur: 0.035, checked: publisher}
+  - {by: vanguard, item: other bonds hedged, currency: EUR, hedged: true, original: "3.2-4.2%", eur: 0.037, checked: publisher}
+  - {by: vanguard_new, item: US shares, index: MSCI US Broad Market, currency: USD, original: "5-7%", eur: null, checked: publisher}
+  - {by: vanguard_new, item: "developed ex US 5.3-7.3%, emerging 3.7-5.7% (run of 2026-09-30)", currency: "USD (not stated)", original: "see item", eur: null, checked: second, url: "https://www.portfoliolab.app/capital-market-assumptions/vanguard"}
+  - {by: invesco, item: MSCI World, currency: EUR, original: "4.3% compound, 5.6% average, risk 16.4%", eur: 0.043, checked: cross}
+  - {by: invesco, item: S&P 500, currency: EUR, original: "3.9% compound, 5.4% average, risk 17.5%", eur: 0.039, checked: cross}
+  - {by: invesco, item: MSCI ACWI ex US (with emerging), currency: EUR, original: "5.8% compound, 7.0% average, risk 16.0%", eur: 0.058, checked: cross}
+  - {by: invesco, item: MSCI Emerging Markets, currency: EUR, original: "5.5% compound, 7.3% average, risk 19.6%", eur: 0.055, checked: cross}
+  - {by: jpmorgan, item: world shares with emerging, currency: USD, original: "7.5%", eur: 0.069, checked: cross}
+  - {by: jpmorgan, item: US large companies, currency: USD, original: "7.5%", eur: 0.069, checked: cross}
+  - {by: jpmorgan, item: developed shares outside North America (EAFE), currency: USD, original: "7.7%", eur: 0.071, checked: cross}
+  - {by: jpmorgan, item: emerging shares, currency: USD, original: "7.1%", eur: 0.065, checked: cross}
+  - {by: jpmorgan, item: euro 10-year government bond, currency: EUR, original: "5.0%", eur: 0.050, checked: cross}
+  - {by: jpmorgan, item: euro cash, currency: EUR, original: "2.6%", eur: 0.026, checked: cross}
+  - {by: jpmorgan, item: gold, currency: USD, original: "5.5% (one chart of the presentation shows 5.0%)", eur: 0.049, checked: publisher}
+  - {by: robeco, item: developed shares, currency: EUR, original: "7.0%", eur: 0.070, checked: cross}
+  - {by: robeco, item: emerging shares, currency: EUR, original: "8.0%", eur: 0.080, checked: cross}
+  - {by: robeco, item: domestic government bonds, currency: EUR, original: "3.25%", eur: 0.0325, checked: publisher}
+  - {by: robeco, item: developed government bonds hedged, currency: EUR, hedged: true, original: "4.0%", eur: 0.040, checked: cross}
+  - {by: robeco, item: euro cash, currency: EUR, original: "3.0%", eur: 0.030, checked: publisher}
+  - {by: robeco, item: euro inflation, currency: EUR, original: "2.5%", eur: null, checked: publisher}
+  - {by: amundi, item: world shares, currency: EUR, original: "cash 1.8% + 4.9% premium", eur: 0.067, checked: publisher, note: our sum; not a figure Amundi prints}
+  - {by: amundi, item: European shares, currency: local, original: "7.1%", eur: null, checked: publisher}
+  - {by: amundi, item: euro government bonds, currency: EUR, original: "3.5%, volatility 5.2%", eur: 0.035, checked: publisher}
+  - {by: amundi, item: gold, currency: "USD (assumed)", original: "6.0%, volatility 14.2%", eur: null, checked: publisher}
+market_data:   # read from the statistical service itself, except where stated
+  - {item: euro overnight rate, value: 0.02697, date: 2026-12-23, source: "ECB EST.B.EU000A2X2A25.WT"}
+  - {item: euro government par yield all issuers 7y, value: 0.0360, date: 2026-12-23, source: "ECB YC.B.U2.EUR.4F.G_N_C.SV_C_YM.PY_7Y"}
+  - {item: euro government par yield all issuers 10y, value: 0.0384, date: 2026-12-23, source: "ECB YC.B.U2.EUR.4F.G_N_C.SV_C_YM.PY_10Y"}
+  - {item: dollars per euro, value: 1.0695, date: 2026-12-24, source: "ECB EXR.D.USD.EUR.SP00.A"}
+  - {item: euro-area HICP 12 months, value: 0.037, date: 2026-11, source: "ECB HICP.M.U2.N.000000.4D0.ANR"}
+  - {item: "US Treasury 7y 4.92%, 10y 5.02%, federal funds 4.14%", value: null, date: 2026-12-22, source: "https://www.federalreserve.gov/releases/h15/"}
+  - {item: "inflation 2027 2.6%, 2028 2.0%, 2031 2.0%; deposit rate long term 2.25%", value: null, date: 2026-10-30, source: "https://www.ecb.europa.eu/stats/ecb_surveys/survey_of_professional_forecasters/html/ecb.spf2026q4.en.html"}
