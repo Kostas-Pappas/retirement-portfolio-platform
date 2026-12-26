@@ -12,7 +12,7 @@ from itertools import pairwise
 
 import numpy as np
 
-from rpp.backtest.sleeves import Floats
+from rpp.backtest.sleeves import Floats, StockPanel
 from rpp.research.sleeves import Market
 
 YEAR = 365.25 / 7  # weeks
@@ -37,6 +37,7 @@ class PathCase:
     lag: float = 0.0
     bond_correlation: float | None = None
     shared_own_risk: float | None = None
+    own_risk_min_weeks: int = 26  # with fewer weeks on an index list: the median company's spread
     seed: int = 0
     draws: int = 1  # random paths, each with its own part of the portfolios
 
@@ -52,6 +53,29 @@ class World:
 
 def _standard(x: Floats) -> Floats:
     return np.asarray((x - x.mean(0)) / x.std(0, ddof=1))
+
+
+def own_spread(
+    p: StockPanel, ret: Floats, index: Floats, start: int, min_weeks: int
+) -> tuple[Floats, Floats]:
+    """Average and spread a week of each company against the index after week ``start``, over the
+    weeks it was on an index list. Before joining and after leaving, prices can jump by a factor of
+    100 (new shares after an insolvency), and nobody could hold the company. With fewer than
+    ``min_weeks`` such weeks: no average, and the spread of the median company."""
+    listed = np.zeros(ret.shape, dtype=bool)
+    for q, (a, b) in enumerate(pairwise([*p.list_week, len(ret) - 1])):
+        listed[a + 1 : b + 1] = p.keep[q]
+    listed &= p.live
+    own = np.where(listed, ret - index[:, None], np.nan)[start + 1 :]
+    many = (~np.isnan(own)).sum(0) >= max(min_weeks, 2)
+    if not many.any():
+        raise ValueError(f"no company has {min_weeks} weeks on an index list")
+    avg = np.zeros(own.shape[1])
+    avg[many] = np.nanmean(own[:, many], axis=0)
+    sd = np.empty(own.shape[1])
+    sd[many] = np.nanstd(own[:, many], axis=0, ddof=1)
+    sd[~many] = np.median(sd[many])
+    return avg, sd
 
 
 def change(
@@ -134,10 +158,7 @@ def change(
         z = z * np.cos(2 * np.pi * rng.random(n - 1 - start))  # standard normal
         idx = m.index[start + 1 :, None]
         own = np.where(live[start + 1 :], ret[start + 1 :] - idx, np.nan)
-        many = (~np.isnan(own)).sum(0) >= 2
-        avg, sd = np.zeros(own.shape[1]), np.zeros(own.shape[1])
-        avg[many] = np.nanmean(own[:, many], axis=0)
-        sd[many] = np.nanstd(own[:, many], axis=0, ddof=1)
+        avg, sd = own_spread(p, ret, m.index, start, case.own_risk_min_weeks)
         new = idx + avg + np.sqrt(1 - rho) * (own - avg) + np.sqrt(rho) * sd * z[:, None]
         ret[start + 1 :] = np.where(live[start + 1 :], np.maximum(new, -1), ret[start + 1 :])
     return World(ret, etf, prices)

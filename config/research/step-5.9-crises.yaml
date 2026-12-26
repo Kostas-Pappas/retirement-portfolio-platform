@@ -6,7 +6,16 @@
 # highest; "companies fall together" on 50 random paths, no longer forced to add up to zero; the deeper
 # financial crisis in both readings; observed crises are quoted as happened; the actual stock share is shown.
 #
-# WRITTEN BEFORE THE RESULTS (M2-08). Known when this file was written: all results of steps 5.6 to 5.8
+# VERSION 3 (2026-12-26). WRITTEN AFTER THE RESULTS OF VERSION 2 WERE SEEN, for two reasons only, both agreed with
+# the independent review before the run. (a) The stock data was corrected after the review of step 5.4b, so the
+# results of step 5.8 that check 1 compares with changed; the eight numbers at the end of this file are those of
+# the repeated step 5.8. (b) In "companies move together" the own risk of a company was measured over its whole
+# price history. Quebecor World got new shares after its insolvency (from CAD 0.03 to 10), years after it had left
+# the index, and so counted as moving by 2,300% a week. Now only the weeks on an index list count (average and
+# spread); with fewer than 26 of them a company gets the spread of the median company and no average. Check 7 is
+# new. No other setting, limit or assumption changed.
+#
+# VERSION 2 WAS WRITTEN BEFORE THE RESULTS (M2-08). Known when this file was written: all results of steps 5.6 to 5.8
 # (among them: at 20%, picks without skill end about 1% behind P0 in the middle case, and the number of
 # companies mainly changes the spread; the losses of P0 in 2008, 2020 and 2022). Nothing below had been run.
 #
@@ -70,8 +79,12 @@
 #    bonds are unchanged (over the whole period, weekly).
 # 5. More extra return never lowers the middle result.
 # 6. The path of P0 in the weekly program against the ledger is check 1 of step 5.8 (same program).
+# 7. In "companies move together" no company's own spread is above 50% a week (known when written: 38%).
 kind: crises
 id: step-5.9-crises
+note: "Plan version 3 was written after the results of version 2 were seen: the stock data had been corrected, so the
+  step 5.8 results used in check 1 changed, and the own risk in 'Companies move together' is now measured only in the
+  weeks a company was on an index list. Nothing else changed."
 base: step-5.8-random-stocks.yaml
 shares: [0.05, 0.10, 0.15, 0.20]        # 0% is P0
 
@@ -114,7 +127,8 @@ paths:
     - {id: "Bonds stop protecting", bond_correlation: 0.6}
     # 30% of each company's own risk is one shared random movement that spreading does not remove, with an
     # average of zero. 50 random paths with 40 portfolios each; the bands are over all of them.
-    - {id: "Companies move together", shared_own_risk: 0.3, seed: 59, draws: 50}
+    # The own risk is measured in the weeks on an index list, at least 26 (version 3).
+    - {id: "Companies move together", shared_own_risk: 0.3, own_risk_min_weeks: 26, seed: 59, draws: 50}
     # Persistent negative alpha is part 4: the picks earn 1, 2 or 4 points a year less than the market.
 
 extra_return: [-0.04, -0.02, -0.01, 0.01, 0.02, 0.04, 0.08]
@@ -165,6 +179,7 @@ limits:
   shock_sum: 0.000001           # 3
   correlation: 0.01             # 4
   bond_return_and_volatility: 0.0001
+  largest_own_spread: 0.50      # 7
 known_from_step_5_8:            # middle final real wealth, zero alpha, equal amounts, 20%
-  primary: {10: 760901, 15: 761900, 20: 762011, 30: 761887}
-  extended: {10: 1257956, 15: 1258603, 20: 1260112, 30: 1260643}
+  primary: {10: 761198, 15: 761601, 20: 761898, 30: 761908}
+  extended: {10: 1256968, 15: 1259058, 20: 1259423, 30: 1261366}
