@@ -13,6 +13,7 @@ Everything known at a list date is known at its orders; returns start in the wee
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -48,6 +49,8 @@ class StockPanel:
     foreign: Bools  # not in EUR
     tax_buy: Floats
     tax_sell: Floats
+    live: Bools  # (weeks, companies): a real return, not cash after the end and not a total loss
+    traded: Floats  # (list dates, companies): traded value of an average day, EUR
 
 
 def build_panel(
@@ -108,7 +111,8 @@ def build_panel(
 
     return StockPanel(
         ids, weeks, net, at, fine & priced[at], member & priced[at], priced[at], size, unit, us,
-        ccy.ne("EUR").to_numpy(), duty("buy"), duty("sell"),
+        ccy.ne("EUR").to_numpy(), duty("buy"), duty("sell"), has & ~lost,
+        wide(listed, listed["traded_value_eur"]).to_numpy(float),
     )  # fmt: skip
 
 
@@ -215,15 +219,23 @@ class Paths:
     bought_eur: Floats  # shares bought after the start
     sleeve_cost_eur: Floats  # costs of trading shares, start included
     sleeve_mean_eur: Floats
+    orders: Floats  # orders in shares after the start
+    # (periods, portfolios, ETFs + 3): EUR gained in each ETF, in the sleeve had it earned
+    # ``market``, by the sleeve beyond that, and costs (negative). They add up to the change in
+    # wealth over the period.
+    gains: Floats
 
 
 def simulate(
     p: StockPanel, first: int, picks: Picks | None, etf_ret: Floats, etf_weights: Floats,
     policy: Policy, costs: Costs, capital: float, shift: Floats | None = None,
+    periods: Sequence[tuple[int, int]] = (), market: int = 0,
 ) -> Paths:  # fmt: skip
     """``etf_ret``: (weeks, ETFs) on the panel's weeks; ``etf_weights`` sum to 1 within the book.
     ``shift``: added to every company's return, one number per week from the start on.
-    Without ``picks`` the portfolio is the ETF book alone."""
+    Without ``picks`` the portfolio is the ETF book alone. ``periods``: first and last week
+    (positions in the panel) between which gains are split; ``market``: the ETF the sleeve is
+    compared with."""
     start = int(p.list_week[first])
     end = len(p.weeks)
     n = 0 if picks is None else picks.shape[2]
@@ -234,11 +246,16 @@ def simulate(
     wealth = np.empty((end - start, size))
     sleeve_ret = np.zeros((end - start - 1, size))
     bought, spent, mean = np.zeros(size), np.zeros(size), np.zeros(size)
+    orders = np.zeros(size)
+    gains = np.zeros((len(periods), size, len(etf_weights) + 3))
     quarter = {int(w): k for k, w in enumerate(p.list_week[first:])}
     at = np.zeros((size, n), dtype=np.int32)
     for t in range(start, end):
         i = t - start
+        inside = [k for k, (a, b) in enumerate(periods) if a < t <= b]
         if t > start:
+            for k in inside:
+                gains[k, :, :-3] += etf * etf_ret[t]
             etf *= 1 + etf_ret[t]
             if n:
                 r = p.ret[t][at]
@@ -247,6 +264,9 @@ def simulate(
                 before = held.sum(1)
                 held *= np.maximum(1 + r, 0.0)
                 sleeve_ret[i - 1] = held.sum(1) / before - 1
+                for k in inside:
+                    gains[k, :, -3] += before * etf_ret[t, market]
+                    gains[k, :, -2] += before * (sleeve_ret[i - 1] - etf_ret[t, market])
         total = capital if t == start else held.sum(1) + etf.sum(1)
         if t in quarter:
             q = first + quarter[t]
@@ -263,6 +283,7 @@ def simulate(
                     selling = np.where(p.trades[q, at], gone, 0.0)
                     cost += costs.shares(p, q, at, selling, True).sum(1)
                     bought += come.sum(1)
+                    orders += (selling > 0).sum(1) + (come > 0).sum(1)
                 cost += costs.shares(p, q, now, come, False).sum(1)
                 spent += cost
                 held = held - gone + come
@@ -271,9 +292,12 @@ def simulate(
             aim = left[:, None] * etf_weights
             cost = cost + costs.etfs(np.abs(aim - etf)).sum(1)
             etf = (left - cost)[:, None] * etf_weights
+            for k in inside:
+                gains[k, :, -1] -= cost
         wealth[i] = held.sum(1) + etf.sum(1)
         mean += held.sum(1)
-    return Paths(p.weeks[start:], wealth, sleeve_ret, bought, spent, mean / (end - start))
+    return Paths(p.weeks[start:], wealth, sleeve_ret, bought, spent, mean / (end - start), orders,
+                 gains)  # fmt: skip
 
 
 def _goal(

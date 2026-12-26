@@ -272,6 +272,7 @@ def _backtest(args: argparse.Namespace) -> int:
 
 
 def _study(args: argparse.Namespace) -> int:
+    from rpp.research.crises import load_crises, run_crises, write_crises
     from rpp.research.methods import load_methods, run_methods, write_methods
     from rpp.research.overlays import load_overlays, run_overlays, write_overlays
     from rpp.research.sleeves import load_sleeves, run_sleeves, write_sleeves
@@ -288,7 +289,8 @@ def _study(args: argparse.Namespace) -> int:
     overlays = load_overlays(files["study"]) if kind == "overlays" else None
     mixes = load_study(files["study"]) if kind == "mixes" else None
     sleeves = load_sleeves(files["study"]) if kind == "sleeves" else None
-    plan = methods or overlays or mixes or sleeves
+    crises = load_crises(files["study"]) if kind == "crises" else None
+    plan = methods or overlays or mixes or sleeves or crises
     assert plan is not None
     blocks = plan.blocks
     x = _inputs(ws, files, blocks, None)
@@ -325,6 +327,18 @@ def _study(args: argparse.Namespace) -> int:
 
         def write(run: StagedRun, src: str) -> str:
             return write_sleeves(found, run, f"{src}, stocks {bundle}")
+    elif crises:
+        files["base"] = crises.base_file
+        files["stocks"] = args.config / "universe" / "stocks.yaml"
+        rules, stock_data = load_stock_rules(files["stocks"]), load_stock_tables(ws)
+        result = run_crises(crises, x, stock_data, rules, say)
+        trials = sum(len(result.tables[k]) for k in ("observed", "paths", "extra_return",
+                                                     "robustness", "shocks"))  # fmt: skip
+        ok = result.passed
+        bundle = ", ".join(sorted(stock_data["members"]["bundle_id"].unique()))
+
+        def write(run: StagedRun, src: str) -> str:
+            return write_crises(result, run, f"{src}, stocks {bundle}")
     else:
         assert mixes is not None
         rep = run_study(mixes, x, context, say)
