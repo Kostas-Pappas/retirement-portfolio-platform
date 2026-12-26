@@ -1,0 +1,72 @@
+# Step 5.7, part 3a: methods that spread risk, and one that looks only at losses, against static
+# minimum variance and P0 (construction requirements E1).
+#
+# WRITTEN BEFORE THE RESULTS (M2-08). Known when this file was written: all results of steps 5.6,
+# 5.7a and 5.7b. That includes: equal weights and the four methods of 5.7b returned less than P0 in
+# both periods, because they hold far less in US shares. The methods below also spread over regions,
+# so they are expected to trail P0 as well. The open question is whether one of them beats static
+# minimum variance. None of them had been run.
+#
+# Same as in step 5.7b: 72% shares and 28% bonds, the eight funds and the reasons for them, 2-40%
+# per fund, quarterly dates, 60 months of weekly EUR returns up to the week before, costs, base tax.
+#
+# Methods. All use the static Ledoit-Wolf covariance. The first three work inside the shares and
+# inside the bonds separately, so that the 72/28 split is not theirs to change.
+# * RISK_PARITY: every fund brings the same share of its book's variance.
+# * MAX_DIV: highest ratio of the average volatility of the funds to the volatility of the book.
+# * HRP: hierarchical risk parity. Clusters by correlation distance (single linkage), then splits by
+#   inverse variance down the ordered list.
+# * SEMIVAR: lowest mean squared shortfall of weekly returns below a hurdle of 2% a year, over the
+#   whole portfolio, on the scenarios of 5.7b (mean zero, covariance equal to the estimate). It is the
+#   "smoothed semivariance" of E1; squaring makes it smooth. The 2% is an ASSUMPTION.
+# Limits. MAX_DIV and SEMIVAR optimise within them. RISK_PARITY and HRP have no room for limits in
+# their definition: if a weight breaks one, the closest weights (least squares) that meet the limits
+# and keep the book's total are used, and this is logged as "moved to limits".
+# Without a solution: the relaxation order of 5.7b.
+#
+# How it is judged: as in step 5.7b, without the 2 x 2 part.
+# * A method takes the place of static minimum variance only if it passes the M2-07 reading against it from
+#   2015, after costs, and 2005 does not contradict it (reading of decision D5-19 a: central estimate
+#   at least EUR 20,000, 90% interval above zero, year-20 5th percentile's interval not below zero).
+# * It goes to step 5.10 as a candidate against P0's fixed weights only if it also passes against P0 in
+#   the same way.
+# * If the sign differs between the periods: period-dependent, and the simpler one stays.
+# * Sensitivities are shown, never ranked or chosen. DSR and PBO are diagnostics.
+# * HRP stability (E1): look-back, linkage and correlation estimate are each changed once.
+# This is a preview: the binding test uses the simulated paths of step 5.10.
+id: step-5.7c-methods
+two_by_two: false
+control: {EQ_GLOBAL: 0.64, EQ_EMERGING: 0.08, FI_EUR_GOVT: 0.20, FI_UST_EURH: 0.08}    # P0
+books:
+  equity: {share: 0.72, blocks: [EQ_NORTH_AMERICA, EQ_EUROPE, EQ_JAPAN, EQ_PACIFIC_EX_JAPAN, EQ_EMERGING]}
+  bonds: {share: 0.28, blocks: [FI_EUR_GOVT, FI_UST_EURH, FI_EUR_IG_CORP]}
+limits: {low: 0.02, high: 0.40}
+check: quarterly
+min_trade_eur: 500
+hurdle_eur: 20000
+horizon_years: 20
+bootstrap: {draws: 5000, block_months: 12, other_blocks: [6, 24], level: 0.90, seed: 57}
+windows:
+  - {id: primary, label: "2015 onward (primary)", start: 2015-01-01}
+  - {id: extended, label: "2005 onward (robustness, partly proxies)", start: 2005-01-01}
+
+estimate: {months: 60, min_months: 36, half_life_vol: 26, half_life_corr: 52, factors: 3,
+           static_share: 0.5, es_level: 0.95, linkage: single, semivar_hurdle: 0.02}
+methods:
+  - {id: EQUAL, rule: equal}
+  - {id: VAR_STATIC, rule: variance, risk: static}
+  - {id: RISK_PARITY, rule: risk_parity, risk: static}
+  - {id: MAX_DIV, rule: max_diversification, risk: static}
+  - {id: HRP, rule: hrp, risk: static}
+  - {id: SEMIVAR, rule: semivariance, risk: static}
+baseline: VAR_STATIC
+
+sensitivities:
+  - {id: "36 months", months: 36}
+  - {id: "120 months, from 2015 only", months: 120, min_months: 120, windows: [primary]}
+  - {id: "conditional risk estimate", risk: conditional}
+  - {id: "HRP, average linkage", linkage: average, methods: [HRP]}
+  - {id: "HRP, Ward linkage", linkage: ward, methods: [HRP]}
+  - {id: "semivariance hurdle 4%", semivar_hurdle: 0.04, methods: [SEMIVAR]}
+
+instability: {dates: [2005-01-03, 2015-01-02, 2026-10-01], draws: 100, block_weeks: 8, seed: 58}

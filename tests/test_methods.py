@@ -266,6 +266,18 @@ def test_repeated_month_end_levels_are_not_weekly_returns() -> None:
     days = h.series.index[h.series.index < "2020-06-30"]
     monthly = days[~days.to_series().dt.to_period("M").duplicated()]
     x.histories["A"] = replace(h, repeated=days.difference(monthly))  # type: ignore[index]
-    got = weekly_returns(x.histories, ["A", "B"])
+    got = weekly_returns(x.histories, ["A", "B"], date(2021, 1, 4))
     assert got.index[0] > pd.Timestamp("2020-06-30")
-    assert weekly_returns(x.histories, ["B"]).index[0] < pd.Timestamp("2020-01-31")
+    assert weekly_returns(x.histories, ["B"], date(2021, 1, 4)).index[0] < pd.Timestamp(
+        "2020-01-31"
+    )
+
+
+def test_a_later_gap_does_not_move_the_start() -> None:
+    x = _inputs()
+    h = x.histories["A"]
+    s = h.series[(h.series.index < "2023-03-01") | (h.series.index > "2023-04-30")]
+    before = weekly_returns(x.histories, ["A", "B"], date(2021, 1, 4))
+    x.histories["A"] = replace(h, series=s)  # type: ignore[index]
+    after = weekly_returns(x.histories, ["A", "B"], date(2021, 1, 4))
+    pd.testing.assert_frame_equal(before[:"2023-02-24"], after[:"2023-02-24"])  # type: ignore[misc]

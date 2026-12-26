@@ -3,7 +3,7 @@
 # before any client-facing use. Values marked `assumption` are not from those pages.
 name: ibkr-tiered-2026-12b
 verified_on: 2026-12-23
-round_to_cents: true    # IBKR bills to the cent (proposed default, awaiting PK)
+round_to_cents: true    # IBKR bills to the cent (PK, D5-20)
 stock_eu:  # EUR listings: Germany, France, Italy, Netherlands (same commission in all four)
   source: https://www.interactivebrokers.ie/en/pricing/commissions-stocks-europe.php?re=europe
   currency: EUR
@@ -28,7 +28,7 @@ stock_us:  # United States, shares and ETFs
   cat_per_share: 0.000003            # FINRA Consolidated Audit Trail
   sec_fee_rate_on_sales: 0.0000206   # SEC transaction fee, sales only
   finra_taf_per_share_sold: 0.0      # fee holiday to 2026-12-31 per the page
-  exchange_fee_per_share: 0.0030     # assumption: venue-dependent; a fixed fixture value
+  exchange_fee_per_share: 0.0030     # ASSUMPTION, kept by PK (D5-20): depends on the venue
 fx:  # spot currency conversion
   source: https://www.interactivebrokers.ie/en/pricing/commissions-spot-currencies.php?region=europe
   rate: 0.00002         # 0.20 basis point of trade value (monthly value <= USD 1bn)

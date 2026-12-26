@@ -252,17 +252,21 @@ def _backtest(args: argparse.Namespace) -> int:
 
 def _study(args: argparse.Namespace) -> int:
     from rpp.research.methods import load_methods, run_methods, write_methods
-    from rpp.research.study import load_study, run_study, write_study
+    from rpp.research.overlays import load_overlays, run_overlays, write_overlays
+    from rpp.research.study import load_study, run_study, study_kind, write_study
     from rpp.storage.hashing import sha256_file
 
     files = _config_files(args.config, study=args.study)
     if files is None:
         return 2
     ws = Workspace(root=args.root.resolve())
-    by_method = "\nmethods:" in files["study"].read_text(encoding="utf-8")
-    methods = load_methods(files["study"]) if by_method else None
-    mixes = None if by_method else load_study(files["study"])
-    blocks = methods.blocks if methods else mixes.blocks if mixes else set()
+    kind = study_kind(files["study"])
+    methods = load_methods(files["study"]) if kind == "methods" else None
+    overlays = load_overlays(files["study"]) if kind == "overlays" else None
+    mixes = load_study(files["study"]) if kind == "mixes" else None
+    plan = methods or overlays or mixes
+    assert plan is not None
+    blocks = plan.blocks
     x = _inputs(ws, files, blocks, None)
     if x is None:
         return 2
@@ -280,6 +284,12 @@ def _study(args: argparse.Namespace) -> int:
 
         def write(run: StagedRun, src: str) -> str:
             return write_methods(methods, tables, starts, run, src)
+    elif overlays:
+        tables, starts = run_overlays(overlays, x, context, say)
+        trials = len(tables["trials"])
+
+        def write(run: StagedRun, src: str) -> str:
+            return write_overlays(overlays, tables, starts, run, src)
     else:
         assert mixes is not None
         rep = run_study(mixes, x, context, say)

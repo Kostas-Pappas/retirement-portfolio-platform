@@ -2,7 +2,7 @@
 
 * Deflated Sharpe Ratio (Bailey and Lopez de Prado 2014): the probability that the true Sharpe ratio
   is above what the best of ``n`` worthless trials would show, given skewness and fat tails. Trials
-  that resemble each other count as separate ones here, which makes the figure too strict.
+  that resemble each other count as separate ones here.
 * Probability of Backtest Overfitting (Bailey et al. 2017): the history is cut into blocks; over
   every way to use half of them for choosing, how often does the chosen strategy land in the lower
   half on the rest?

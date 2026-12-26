@@ -127,6 +127,17 @@ def read_windows(raw: Sequence[Mapping[str, Any]]) -> list[Window]:
     return [Window(w["id"], w["label"], w["start"], w.get("end")) for w in raw]
 
 
+def study_kind(path: Path) -> str:
+    """``mixes``, ``methods`` or ``overlays``: the field ``kind``. The files of step 5.7 were
+    fixed before it existed: there, the section that only this kind has."""
+    raw: dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8"))
+    sections = {"bond_mixes": "mixes", "methods": "methods", "volatility_target": "overlays"}
+    kind = raw.get("kind") or next((k for s, k in sections.items() if s in raw), None)
+    if kind not in sections.values():
+        raise ValueError(f"{path.name}: unknown kind of study {kind!r}")
+    return str(kind)
+
+
 def load_study(path: Path) -> Study:
     raw: dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8"))
     rules = {}
@@ -280,6 +291,9 @@ def judge(study: Judging, capital: float, a: Outcome, b: Outcome) -> dict[str, A
     }
 
 
+CANDIDATE = "candidate for step 5.10 in place of the control"
+
+
 def decide(rows: pd.DataFrame, first: str, second: str) -> str:
     """Fixed before the results: replace the control only on a pass in the first period that the
     second one does not contradict."""
@@ -287,7 +301,7 @@ def decide(rows: pd.DataFrame, first: str, second: str) -> str:
     if (a["d_median_eur"] > 0) != (b["d_median_eur"] > 0):
         return "period-dependent: control stays"
     if a["verdict"] == Verdict.PASS.value:
-        return "replaces the control"
+        return CANDIDATE
     return "control stays"
 
 
@@ -380,7 +394,7 @@ def run_study(
         judged = out[kind].dropna(subset=["verdict"])
         for name, rows in judged.groupby(key, sort=False):
             d = decide(rows, first, second)
-            if kind == "rebalancing" and d == "replaces the control":
+            if kind == "rebalancing" and d == CANDIDATE:
                 a = rows[rows["window"] == first].iloc[0]
                 if a["d_median_eur"] <= a["month_luck_eur"]:
                     d = "control stays: within the choice of month"
