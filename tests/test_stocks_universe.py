@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import json
+import time
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
-from _fakestocks import ATHENS, BIG, GONE, SMALL, SPEC, FakeStocks
+from _fakestocks import ATHENS, BIG, GONE, SMALL, SPEC, FakeStocks, _Item
 
 from rpp.cli import REPO_ROOT, main
 from rpp.config.models import Workspace
@@ -19,6 +21,7 @@ from rpp.data.bundle import BundleError, safe_extract_zip
 from rpp.data.ingest.pipeline import AlreadyIngestedError, ingest_bundle, ingested_bundles
 from rpp.data.ingest.stocks import chain_windows, coverage
 from rpp.universe.stocks.eligible import (
+    SameCompany,
     StockRules,
     average_traded_value,
     eligible,
@@ -106,10 +109,41 @@ def test_suspended_share_is_linked_by_price_and_reported() -> None:
 
 def test_coverage_counts_members_without_prices() -> None:
     d = pd.Timestamp("2020-06-30")
-    m = pd.DataFrame({"index": "I", "list_date": [d] * 3, "id": ["A", "B", "NOT CHOSEN"]})
-    w = pd.DataFrame({"id": ["A", "B"], "date": pd.to_datetime(["2020-06-26", "2020-03-06"])})
-    c = coverage(m, w, 14)
-    assert c["n"].iloc[0] == 2 and c["covered"].iloc[0] == 0.5
+    ids = ["A", "OLD", "NOPX", "FAILED", "NOT CHOSEN"]
+    m = pd.DataFrame({"index": "I", "list_date": d, "id": ids})
+    days = pd.to_datetime(["2020-06-26", "2020-03-06", "2020-06-26"])
+    w = pd.DataFrame({"id": ["A", "OLD", "NOPX"], "px": [1.0, 1.0, np.nan], "date": days})
+    m["list_date"], w["date"] = (x.astype("datetime64[ns]") for x in (m["list_date"], w["date"]))
+    c = coverage(m, w, set(ids[:4]), 14)
+    assert c["n"].iloc[0] == 4 and c["covered"].iloc[0] == 0.25
+
+
+@pytest.mark.parametrize("item", ["px_last", "tot_return", "cur_mkt_cap"])
+def test_failed_required_queries_block_the_bundle(ws: Workspace, tmp_path: Path, item: str) -> None:
+    class Failing(FakeStocks):
+        def execute(self, query: str) -> list[_Item]:
+            if item in query and any(i in query for i in BIG[:4]):
+                raise RuntimeError("simulated failure")
+            return super().execute(query)
+
+    res = ingest_bundle(ws, _zip(tmp_path, Failing()))
+    rep = json.loads((res.run_dir / "dq_report.json").read_text())
+    crit = {i["rule"] for i in rep["issues"] if i["severity"] == "critical"}
+    assert not res.accepted and "companies_without_data" in crit
+
+
+def test_the_bundle_downloaded_last_is_used(ws: Workspace, tmp_path: Path) -> None:
+    zips = [_zip(tmp_path)]
+    time.sleep(1.1)  # a bundle's time is kept in whole seconds
+    zips.append(_zip(tmp_path))
+    for z in reversed(zips):
+        assert ingest_bundle(ws, z).accepted
+    assert load_stock_tables(ws)["members"]["bundle_id"].iloc[0] == zips[1].stem
+
+
+def test_a_folder_with_zip_parts_is_refused(ws: Workspace, tmp_path: Path) -> None:
+    folder = safe_extract_zip(_zip(tmp_path), tmp_path / "x")
+    assert not ingest_bundle(ws, folder, tmp_path / "part2of2.zip").accepted
 
 
 RULES = StockRules(2e9, 8000, 500, 3, {"HK Index": ("CN",)})
@@ -144,6 +178,27 @@ def test_reasons_for_leaving_a_company_out() -> None:
     }  # fmt: skip
     s = summary(e)
     assert s["could be held"].iloc[0] == 2 and s["members"].iloc[0] == 8
+
+
+def test_two_lines_of_one_business_are_one_candidate() -> None:
+    d = pd.Timestamp("2020-06-30")
+    same = (SameCompany(("OK", "CLASS A", "CLASS B")),)
+    e = eligible(_tables(), replace(RULES, same_company=same)).set_index("id")["status"]
+    assert e["CLASS B"] == "ok" and e["OK"] == e["CLASS A"] == "second share class"
+    later = (SameCompany(("OK", "CLASS B"), d + pd.Timedelta(days=1)),)
+    assert eligible(_tables(), replace(RULES, same_company=later)).set_index("id")["status"][
+        "OK"
+    ] == ("ok")
+
+
+def test_rules_that_contradict_themselves_are_refused(tmp_path: Path) -> None:
+    base = "min_market_cap_eur: 1\nposition_eur: 1\nadv_multiple: 1\nadv_months: 3\n"
+    p = tmp_path / "r.yaml"
+    for text in ("paid_after_collapse: [A]\ntotal_loss: [A]\n", "same_company:\n- ids: [A]\n",
+                 "same_company:\n- ids: [A, B]\n- ids: [B, C]\n"):  # fmt: skip
+        p.write_text(base + text)
+        with pytest.raises(ValueError):
+            load_stock_rules(p)
 
 
 def test_size_and_trading_use_only_the_past() -> None:
