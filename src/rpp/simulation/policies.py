@@ -27,13 +27,16 @@ STOCKS = "stocks"
 
 @dataclass(frozen=True)
 class Plan:
-    """Target weights at the start and at the end; in between a straight line over the horizon."""
+    """Target weights at the start and at the end; in between a straight line over ``years``, or
+    over the whole horizon. ``reserve``: cash is spent first; see ``spending.Holdings``."""
 
     id: str
     label: str
     group: str
     start: Mapping[str, float]
     end: Mapping[str, float] | None = None
+    years: int | None = None
+    reserve: float | None = None
 
     def __post_init__(self) -> None:
         for w in (self.start, self.end or self.start):
@@ -49,7 +52,10 @@ class Plan:
         """(quarters + 1, assets), in the order of ``names``"""
         a = np.array([self.start.get(k, 0.0) for k in self.names])
         b = np.array([(self.end or self.start).get(k, 0.0) for k in self.names])
-        out: Floats = a + (b - a) * np.linspace(0, 1, quarters + 1)[:, None]
+        way = np.linspace(0, 1, quarters + 1)
+        if self.years is not None:
+            way = np.minimum(np.arange(quarters + 1) / (4 * self.years), 1)
+        out: Floats = a + (b - a) * way[:, None]
         return out
 
 
@@ -67,20 +73,20 @@ def follow(plan: Plan, growth: Mapping[str, Floats], c: Charges) -> Floats:
     Tax on gains not yet realised is taken off the value shown, as if all were sold that day.
     """
     names = plan.names
-    g = np.stack([growth[k] * (1 - c.drag[k]) ** (1 / 12) for k in names], axis=2)
-    paths, months, n = g.shape
+    g = np.stack([growth[k].T * (1 - c.drag[k]) ** (1 / 12) for k in names], axis=2)
+    months, paths, n = g.shape
     trade = np.array([c.trade[k] for k in names])
     tax = np.array([c.gains_tax.get(k, 0.0) for k in names])
     taxed = tax.any() or (c.later is not None and any(c.later[1].values()))
     weights = plan.weights(months // QUARTER)
-    out = np.empty((paths, months + 1))
+    out = np.empty((paths, months + 1), order="F")
     out[:, 0] = 1.0
     held: Floats = np.broadcast_to(weights[0] * (1 - trade), (paths, n)).copy()
     paid_for: Floats = np.broadcast_to(weights[0], (paths, n)).copy()
     for t in range(months):
         if c.later and t == c.later[0]:
             tax = np.array([c.later[1].get(k, 0.0) for k in names])
-        held = held * g[:, t]
+        held = held * g[t]
         total = held.sum(1)
         out[:, t + 1] = total
         if tax.any():

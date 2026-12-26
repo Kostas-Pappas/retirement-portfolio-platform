@@ -144,13 +144,23 @@ def _weights(d: Mapping[str, Any], shares: float, split: Mapping[str, float],
     return {k: v for k, v in w.items() if v > 0}
 
 
+def load_plans(
+    rows: Iterable[Mapping[str, Any]], split: Mapping[str, float], bonds: Mapping[str, float]
+) -> tuple[Plan, ...]:
+    plans = []
+    for p in rows:
+        ends = [_weights(p, float(p[k]), split, p.get("bonds", bonds))
+                for k in ("shares", "shares_end") if k in p]  # fmt: skip
+        plans.append(Plan(p["id"], p["label"], p["group"], ends[0], ends[1] if ends[1:] else None,
+                          p.get("glide_years"), p.get("reserve")))  # fmt: skip
+    if len({p.id for p in plans}) < len(plans):
+        raise ValueError("portfolio ids must differ")
+    return tuple(plans)
+
+
 def load_simulation(path: Path) -> SimulationStudy:
     d: dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8"))
-    plans = []
-    for p in d["portfolios"]:
-        ends = [_weights(p, float(p[k]), d["shares"], p.get("bonds", d["bonds"]))
-                for k in ("shares", "shares_end") if k in p]  # fmt: skip
-        plans.append(Plan(p["id"], p["label"], p["group"], ends[0], ends[1] if ends[1:] else None))
+    plans = load_plans(d["portfolios"], d["shares"], d["bonds"])
     s = d["stocks"]
     study = SimulationStudy(
         id=str(d["id"]), assumptions=(path.parent / d["assumptions"]).resolve(),
@@ -163,13 +173,11 @@ def load_simulation(path: Path) -> SimulationStudy:
         history_start=pd.Timestamp(d["history"]["start"]), developed=d["history"]["developed"],
         drag=d["charges"]["drag"], trade=d["charges"]["trade"],
         hedge_carry=(float(d["hedge_carry"][0]), float(d["hedge_carry"][1])), taxes=d["taxes"],
-        portfolios=tuple(plans), stock_shares=tuple(s["shares"]),
+        portfolios=plans, stock_shares=tuple(s["shares"]),
         extra_return=tuple(s["extra_return"]), tracking_error=s["tracking_error"],
         few_us=float(s["few_us"]["us"]), few_us_tracking_error=s["few_us"]["tracking_error"],
         sensitivities=tuple(d["sensitivities"]), limits=d["limits"],
     )  # fmt: skip
-    if len({p.id for p in study.portfolios}) < len(study.portfolios):
-        raise ValueError("portfolio ids must differ")
     if not {study.main_method, study.second_method} <= {*study.methods}:
         raise ValueError("the main and the second method must be among the methods")
     if 0.0 not in study.extra_return or study.confirm_companies not in study.tracking_error:
@@ -319,7 +327,7 @@ class SimulationReport:
         return bool(self.tables["checks"]["result"].all())
 
 
-class _Run:
+class Run:
     def __init__(self, study: SimulationStudy, a: Assumptions, x: Inputs) -> None:
         self.study, self.a, self.capital = study, a, x.capital_eur
         self.past = monthly_history(study, a, x)
@@ -343,6 +351,26 @@ class _Run:
         return _setting(self.study, a or self.a, case, m, self.capital, self.history.get(k),
                         self.study.seed if seed is None else seed, uncertain,
                         self.lift)  # fmt: skip
+
+    def sensitivity(self, d: Mapping[str, Any]) -> tuple[Setting, float]:
+        """The middle case with one thing changed, and the factor on the tracking error."""
+        study, a = self.study, self.a
+        case, b = a.cases[study.middle_case], a
+        m = study.methods[d.get("method", study.main_method)]
+        if "block_months" in d:
+            m = replace(m, block_months=float(d["block_months"]))
+        if "volatility" in d:
+            case = replace(case, volatility=case.volatility * float(d["volatility"]))
+        if "stock_bond" in d:
+            v = float(d["stock_bond"])
+            corr = with_stock_bond(case.correlation, a.order, v)
+            case = replace(case, correlation=corr, stock_bond=v)
+        if "inflation_half_life" in d:
+            b = replace(a, inflation_half_life=float(d["inflation_half_life"]))
+        if own := {k: float(v) for k, v in d.items() if k in a.uncertainty and k != "volatility"}:
+            b = replace(a, uncertainty={**a.uncertainty, **own})
+        s, _ = self.setting(m, case, b, d.get("seed"), bool(d.get("uncertain", True)))
+        return s, float(d.get("tracking_error", 1.0))
 
     def check(self, where: str, name: str, value: float, least: float, most: float) -> None:
         self.rows["checks"].append({
@@ -374,7 +402,7 @@ class _Run:
         return list(self.pool.map(one, plans))
 
 
-def _check_paths(run: _Run, m: Method, case: Case, s: Setting, known: Markets) -> None:
+def check_paths(run: Run, m: Method, case: Case, s: Setting, known: Markets) -> None:
     """Do the paths earn, move and rise in price as assumed?"""
     a, lim, where = run.a, run.study.limits, f"{m.id}, {case.id}"
     first, last = 12 * a.first_years, 12 * a.long_run_from
@@ -438,7 +466,7 @@ def _in_eur(a: Assumptions, case: Case, bond: str) -> float:
     return float(c[a.order.index(bond), a.order.index("us")])
 
 
-def _past(run: _Run, s: Setting, where: str) -> None:
+def _past(run: Run, s: Setting, where: str) -> None:
     """P0's real calendar years since 2005 inside the simulated years. Same past as the bootstrap
     and as part of the volatilities, so this shows whether the paths look like markets, no more."""
     p0 = run.study.plan(CONTROL).start
@@ -465,7 +493,7 @@ def run_simulation(
     a = load_assumptions(study.assumptions)
     if a.status != "frozen" and not allow_draft:
         raise ValueError(f"{study.assumptions.name} is {a.status}: freeze the assumptions first")
-    run = _Run(study, a, x)
+    run = Run(study, a, x)
     plans = [({"portfolio": p.id, "label": p.label, "group": p.group}, p, None)
              for p in study.portfolios]  # fmt: skip
     p0, main = study.plan(CONTROL), study.main_method
@@ -476,7 +504,7 @@ def run_simulation(
         for case in a.cases.values():
             s, known = run.setting(m, case)
             keys = {"method": m.id, "case": case.id}
-            _check_paths(run, m, case, s, known)
+            check_paths(run, m, case, s, known)
             run.rows["portfolios"] += [keys | r for r in run.compare(s, plans)]
             if case.id == middle.id:
                 _past(run, s, m.id)
@@ -526,7 +554,7 @@ def confirmed(study: SimulationStudy, d: pd.DataFrame) -> pd.DataFrame:
 
 
 def _some(
-    run: _Run, s: Setting, wider: float = 1.0
+    run: Run, s: Setting, wider: float = 1.0
 ) -> list[tuple[dict[str, Any], Plan, Floats | None]]:
     """P0, the ends of the range, one glide path, and 20% in 20 companies."""
     study = run.study
@@ -539,7 +567,7 @@ def _some(
     return [*out, (label, with_stocks(study.plan(CONTROL), share), own)]
 
 
-def _extras(run: _Run, s: Setting) -> None:
+def _extras(run: Run, s: Setting) -> None:
     study = run.study
     for scenario in study.taxes:
         run.rows["taxes"] += [
@@ -553,25 +581,9 @@ def _extras(run: _Run, s: Setting) -> None:
         run.rows["sensitivities"] += run.compare(s, todo)
 
 
-def _sensitivities(run: _Run, say: Say) -> None:
-    study, a = run.study, run.a
-    for d in study.sensitivities:
-        case, b = a.cases[study.middle_case], a
-        m = study.methods[d.get("method", study.main_method)]
-        if "block_months" in d:
-            m = replace(m, block_months=float(d["block_months"]))
-        if "volatility" in d:
-            case = replace(case, volatility=case.volatility * float(d["volatility"]))
-        if "stock_bond" in d:
-            v = float(d["stock_bond"])
-            corr = with_stock_bond(case.correlation, a.order, v)
-            case = replace(case, correlation=corr, stock_bond=v)
-        if "inflation_half_life" in d:
-            b = replace(a, inflation_half_life=float(d["inflation_half_life"]))
-        if own := {k: float(v) for k, v in d.items() if k in a.uncertainty and k != "volatility"}:
-            b = replace(a, uncertainty={**a.uncertainty, **own})
-        s, _ = run.setting(m, case, b, d.get("seed"), bool(d.get("uncertain", True)))
-        wider = float(d.get("tracking_error", 1.0))
+def _sensitivities(run: Run, say: Say) -> None:
+    for d in run.study.sensitivities:
+        s, wider = run.sensitivity(d)
         keys = {"sensitivity": d["id"], "label": d["label"]}
         run.rows["sensitivities"] += [keys | r for r in run.compare(s, _some(run, s, wider))]
         say(f"sensitivity {d['id']} done")
