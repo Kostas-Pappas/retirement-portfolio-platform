@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
-from _fakestocks import SPEC, FakeStocks
+from _fakestocks import GONE, SPEC, FakeStocks
 
 import rpp.universe.stocks.report as report
 from rpp.cli import main
@@ -82,6 +82,25 @@ def test_collapse_before_the_end_is_a_total_loss_and_a_takeover_is_not() -> None
     assert weekly_returns_eur(t).log.empty
 
 
+def test_a_fall_just_under_the_limit_needs_the_list_of_total_losses() -> None:
+    t = _tables({"SHUT": [100.0] * 15 + [51.0], "ON": _flat()}, last_list="2020-03-31")
+    r = weekly_returns_eur(t)
+    assert r.log.empty and r.ret["SHUT"].iloc[16:].isna().all()  # paid out at the last price
+    r = weekly_returns_eur(t, total_loss=["SHUT", "ON"])
+    assert r.ret["SHUT"].iloc[16] == -1.0 and list(r.log["id"]) == ["SHUT"]
+    assert r.ret["ON"].iloc[1:].eq(0).all()  # still trading: nothing is lost
+
+
+def test_a_ticker_used_again_after_years_has_no_return_across_the_gap() -> None:
+    days = pd.to_datetime(["2015-01-02", "2015-01-09", "2020-01-03", "2020-01-10"])
+    w = pd.DataFrame({"id": "A", "date": days, "tr": [100.0, 110, 4, 5], "px": [100.0, 110, 4, 5],
+                      "currency": "USD"})  # fmt: skip
+    fx = pd.DataFrame({"currency": "USD", "date": days, "per_eur": [1.0, 1.0, 1.5, 1.5]})
+    t = _tables({"A": _flat()}) | {"weekly": w, "fx": fx}
+    r = weekly_returns_eur(t).ret["A"].dropna()
+    assert r[r != 0].to_dict() == pytest.approx({days[1]: 0.10, days[3]: 0.25})
+
+
 def test_missing_weeks_keep_the_last_value() -> None:
     t = _tables({"A": [100, 110, 121], "ON": _flat()})
     t["weekly"] = t["weekly"][~(t["weekly"]["id"].eq("A") & t["weekly"]["date"].eq(FRIDAYS[1]))]
@@ -135,5 +154,8 @@ def test_report_on_a_downloaded_bundle(
     text = capsys.readouterr().out
     assert "| Big ones |" in text and "PASS" in text and "2005-12-30" in text
     assert (tmp_path / "out" / "companies.csv").is_file()
+    gone = pd.read_csv(tmp_path / "out" / "ended.csv")
+    assert list(gone["id"]) == [GONE] and list(gone["counted_as"]) == ["last price"]
+    assert f"({GONE}) | 2005-08-10 | 0% | x | last price |" in text
     monkeypatch.setattr(report, "REBUILDS", ((*one[0][:4], 0.0, 1.0),))
     assert main([*args[:2], str(tmp_path / "out2"), *args[3:]]) == 1

@@ -18,7 +18,7 @@ import pandas as pd
 from rpp.config.models import Workspace
 from rpp.data.pit import load_table
 from rpp.universe.stocks.eligible import OK, StockRules, eligible, load_stock_tables, summary
-from rpp.universe.stocks.returns import cap_weighted, weekly_returns_eur
+from rpp.universe.stocks.returns import MEMBER_DAYS, cap_weighted, ended, weekly_returns_eur
 
 WEEKS = 365.25 / 7
 # name, member index (None = every company that could be held), published index, its currency,
@@ -39,6 +39,7 @@ class StockReport:
     eligible: pd.DataFrame
     corrections: pd.DataFrame
     rebuilds: pd.DataFrame
+    ended: pd.DataFrame
 
 
 def _published(px: pd.DataFrame, ticker: str, currency: str) -> pd.Series:
@@ -69,7 +70,8 @@ def build_stock_report(ws: Workspace, rules: StockRules) -> StockReport:
         raise LookupError("no ETF bundle in this workspace: its indices are needed to compare")
     e = eligible(tables, rules)
     could = e[e["status"].eq(OK)]
-    r = weekly_returns_eur(tables, rules.paid_after_collapse)
+    r = weekly_returns_eur(tables, rules.paid_after_collapse, rules.total_loss)
+    gone = _ended(tables, could, r.log)
 
     rows = []
     for name, index, ticker, ccy, max_te, max_gap in REBUILDS:
@@ -81,6 +83,8 @@ def build_stock_report(ws: Workspace, rules: StockRules) -> StockReport:
     today = set(could.loc[could["list_date"].eq(could["list_date"].max()), "id"])
     world = _published(prices, "NDDUWI Index", "USD")
     fair = compare(cap_weighted(could, r.ret, equal=True), world)
+    alive = could[~could["id"].isin(ended(tables)["id"])]  # also those that left the index first
+    survivors = compare(cap_weighted(alive, r.ret, equal=True), world)
     kind = compare(cap_weighted(could[could["id"].isin(today)], r.ret, equal=True), world)
 
     s = summary(e)
@@ -99,9 +103,12 @@ def build_stock_report(ws: Workspace, rules: StockRules) -> StockReport:
         "## Why companies that disappeared must be included", "",
         "Equal amounts in every company that could be held, renewed every quarter:", "",
         f"- with the lists of the time: {fair['rebuilt']:.2%} a year",
+        f"- the same without the companies whose prices ended: {survivors['rebuilt']:.2%} a year",
         f"- with only the companies on the latest list: {kind['rebuilt']:.2%} a year", "",
         f"Picking from today's companies would flatter a backtest by about "
-        f"{kind['rebuilt'] - fair['rebuilt']:.1%} a year.", "",
+        f"{kind['rebuilt'] - fair['rebuilt']:.1%} a year: "
+        f"{survivors['rebuilt'] - fair['rebuilt']:.1%} from companies whose prices ended, the rest "
+        "from companies that still exist but are no longer on the list.", "",
         "## Companies that could be held, at each year end", "",
         "| Date | " + " | ".join(s.columns) + " |", "|---|" + "---:|" * len(s.columns),
         *(f"| {d.date()} | " + " | ".join(f"{v:,}" for v in row) + " |"
@@ -119,7 +126,38 @@ def build_stock_report(ws: Workspace, rules: StockRules) -> StockReport:
         f"| {x.rule} | {x.name_} ({x.id}) | {x.date.date()} | {x.before:+.0%} | {x.used:+.0%} |"
         for x in log.rename(columns={"name": "name_"}).itertuples()
     ]
-    return StockReport("\n".join(lines) + "\n", bool(rebuilds["ok"].all()), e, r.log, rebuilds)
+    show = gone[gone["could_be_held"] & ~gone["status"].eq("Acquired")]
+    lines += [
+        "", "## Shares whose prices end while they could be held, and that were not acquired", "",
+        "Read this list after every download. Most are mergers or a change of exchange and pay out "
+        "their last price. A company that was lost belongs under `total_loss` in the rules file, "
+        "because the rule above sees only falls of more than half. `ended.csv` also has the "
+        f"{int((gone['could_be_held'] & gone['status'].eq('Acquired')).sum())} acquired ones.", "",
+        "| Company | Last price | Fall in 13 weeks | Status at Bloomberg | Counted as |",
+        "|---|---|---:|---|---|",
+        *(f"| {x.name} ({x.id}) | {x.date.date()} | {x.fall:.0%} | {x.status} | {x.counted_as} |"
+          for x in show.sort_values("fall").itertuples(index=False)),
+    ]  # fmt: skip
+    return StockReport(
+        "\n".join(lines) + "\n", bool(rebuilds["ok"].all()), e, r.log, rebuilds, gone
+    )
+
+
+def _ended(tables: dict[str, pd.DataFrame], could: pd.DataFrame, log: pd.DataFrame) -> pd.DataFrame:
+    """Index members whose prices end, with what the returns make of it."""
+    out = ended(tables)
+    ref = tables["reference"].set_index("id")
+    last_held = could.groupby("id")["list_date"].max().reindex(out["id"]).to_numpy()
+    lost = set(log.loc[log["rule"].eq("worthless"), "id"])
+    status = ref["market_status"] if "market_status" in ref.columns else pd.Series(dtype=object)
+    out = out.assign(
+        name=out["id"].map(ref["name"]),
+        status=out["id"].map(status).fillna("unknown"),
+        could_be_held=(out["friday"] - last_held).dt.days <= MEMBER_DAYS,
+        counted_as=np.where(out["id"].isin(lost), "total loss", "last price"),
+    )
+    keep = out["was_member"] | out["id"].isin(lost)
+    return out[keep].drop(columns="friday").reset_index(drop=True)
 
 
 def write_stock_report(rep: StockReport, out: Path) -> Path:
@@ -129,6 +167,7 @@ def write_stock_report(rep: StockReport, out: Path) -> Path:
     rep.eligible.to_csv(out / "companies.csv", index=False)
     rep.corrections.to_csv(out / "corrections.csv", index=False)
     rep.rebuilds.to_csv(out / "rebuilds.csv", index=False)
+    rep.ended.to_csv(out / "ended.csv", index=False)
     path = out / "stock_report.md"
     path.write_text(rep.text, encoding="utf-8")
     return path

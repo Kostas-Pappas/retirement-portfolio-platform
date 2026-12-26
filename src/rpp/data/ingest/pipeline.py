@@ -74,6 +74,8 @@ def ingest_bundle(
         try:
             if source.is_file():
                 root = safe_extract_zip(source, Path(tmp), *parts)
+            elif parts:
+                raise BundleError("give either one folder or the zip parts, not both")
             bundle = open_bundle(root)
         except BundleError as e:
             issue = Issue("bundle_integrity", Severity.CRITICAL, str(e))
