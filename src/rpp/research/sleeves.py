@@ -131,7 +131,7 @@ def _on(s: pd.Series, days: pd.DatetimeIndex) -> pd.Series:
 def build_market(
     study: SleeveStudy, x: Inputs, tables: dict[str, pd.DataFrame], rules: StockRules
 ) -> Market:
-    stocks = weekly_returns_eur(tables, rules.paid_after_collapse)
+    stocks = weekly_returns_eur(tables, rules.paid_after_collapse, rules.total_loss)
     cash, fx = x.data.cash_index(), x.data.series(FX_ID, "px_last")
     greek = x.tax.scenarios[MAIN].rules[TaxClass.FOREIGN_STOCK].distributions
     last = min(stocks.ret.index[-1], pd.Timestamp(x.end))

@@ -11,9 +11,13 @@ The stored tables are never changed. Three fixed rules are applied here, and eve
    half in its last 13 weeks. Bloomberg's last exchange price is from before the collapse (Lehman
    Brothers: USD 3.65 on 2008-09-12), so the next week's return is -100%. Shares that end in any
    other way (a takeover) pay out their last price, and so do those listed as
-   ``paid_after_collapse`` in the rules file (Bear Stearns was taken over).
+   ``paid_after_collapse`` in the rules file (Bear Stearns was taken over). Total losses that this
+   limit cannot see, because trading stopped before the price fell, are listed as ``total_loss``.
 
-A share without a price in a week (a holiday, a suspension) keeps its last value.
+A share without a price in a week (a holiday, a suspension) keeps its last value. After a gap of
+more than ``MAX_GAP_DAYS`` a ticker is a new listing: no return is taken across the gap.
+
+Rule 2 looks one week ahead, so corrected returns must not feed a signal on that date.
 """
 
 from __future__ import annotations
@@ -30,6 +34,7 @@ REVERSAL_LOG = 1.0
 REVERSAL_LEFT = 0.2
 COLLAPSE = -0.5
 COLLAPSE_WEEKS = 13
+MAX_GAP_DAYS = 366
 MEMBER_DAYS = 140  # prices ended this soon after a list date: the share was still a member
 
 
@@ -45,10 +50,12 @@ class StockReturns:
 
 
 def weekly_returns_eur(
-    tables: dict[str, pd.DataFrame], paid_after_collapse: Collection[str] = ()
+    tables: dict[str, pd.DataFrame],
+    paid_after_collapse: Collection[str] = (),
+    total_loss: Collection[str] = (),
 ) -> StockReturns:
     w = tables["weekly"].sort_values(["id", "date"], kind="stable").reset_index(drop=True)
-    first = w["id"].ne(w["id"].shift())
+    first = _first_of_listing(w)
     tr = np.log(w["tr"] / w["tr"].shift()).mask(first)
     px = np.log(w["px"] / w["px"].shift()).mask(first)
     log = []
@@ -79,8 +86,10 @@ def weekly_returns_eur(
     held = level.ffill().where(level.bfill().notna())
     ret = np.expm1(held.diff())
 
-    ends = _worthless(tables, w)
-    ends = ends[~ends["id"].isin(set(paid_after_collapse))]
+    done = ended(tables)
+    lost = done["fall"].lt(COLLAPSE) & done["was_member"] & ~done["id"].isin(paid_after_collapse)
+    lost |= done["id"].isin(total_loss)
+    ends = done.loc[lost, ["id", "date", "friday"]]
     for r_ in ends.itertuples(index=False):
         k = ret.index.get_indexer([r_.friday])[0] + 1
         if k < len(ret):
@@ -95,7 +104,7 @@ def weekly_payouts(tables: dict[str, pd.DataFrame], log: pd.DataFrame) -> pd.Dat
     Same shape as ``StockReturns.ret``. Weeks with a correction in ``log``, and the week after,
     count as 0."""
     w = tables["weekly"].sort_values(["id", "date"], kind="stable").reset_index(drop=True)
-    first = w["id"].ne(w["id"].shift())
+    first = _first_of_listing(w)
     paid = (w["tr"] / w["tr"].shift() - w["px"] / w["px"].shift()).mask(first)
     fixed = pd.MultiIndex.from_frame(log[["id", "date"]])
     wrong = pd.Series(pd.MultiIndex.from_frame(w[["id", "date"]]).isin(fixed), index=w.index)
@@ -105,6 +114,12 @@ def weekly_payouts(tables: dict[str, pd.DataFrame], log: pd.DataFrame) -> pd.Dat
     out = w.pivot(index="friday", columns="id", values="paid")
     weeks = pd.date_range(out.index.min(), out.index.max(), freq="W-FRI")
     return out.reindex(weeks).fillna(0.0)
+
+
+def _first_of_listing(w: pd.DataFrame) -> pd.Series:
+    """The first row of every company, and of a ticker used again after a long gap."""
+    gap = w["date"].diff().dt.days > MAX_GAP_DAYS
+    return w["id"].ne(w["id"].shift()) | gap
 
 
 def _entries(rows: pd.DataFrame, rule: str, before: pd.Series, used: pd.Series) -> pd.DataFrame:
@@ -127,17 +142,17 @@ def _fx_on(fx: pd.DataFrame, w: pd.DataFrame, ref: pd.DataFrame) -> pd.Series:
     return got
 
 
-def _worthless(tables: dict[str, pd.DataFrame], w: pd.DataFrame) -> pd.DataFrame:
-    """Shares whose prices end during a collapse while they were index members."""
-    end = w.groupby("id")["friday"].max()
-    listed = tables["members"].groupby("id")["list_date"].max().reindex(end.index)
-    done = end.index[(end < w["friday"].max() - pd.Timedelta(days=21))
-                     & ((end - listed).dt.days <= MEMBER_DAYS)]  # fmt: skip
-    x = w[w["id"].isin(done)]
-    last = x.groupby("id").tail(1).set_index("id")
-    peak = x.groupby("id").tail(COLLAPSE_WEEKS).groupby("id")["px"].max()
-    hit = last[last["px"] / peak.reindex(last.index) - 1 < COLLAPSE]
-    return hit.reset_index()[["id", "date", "friday"]]
+def ended(tables: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    """Companies whose prices end before the data do: id, date and friday of the last price, px,
+    its fall from the highest of the last 13 weeks, and whether it was still an index member."""
+    w = tables["weekly"].sort_values(["id", "date"], kind="stable")
+    w = w.assign(friday=w["date"] + pd.to_timedelta(4 - w["date"].dt.weekday, unit="D"))
+    last = w.groupby("id").tail(1).set_index("id")[["date", "friday", "px"]]
+    last["fall"] = last["px"] / w.groupby("id").tail(COLLAPSE_WEEKS).groupby("id")["px"].max() - 1
+    listed = tables["members"].groupby("id")["list_date"].max().reindex(last.index)
+    last["was_member"] = (last["friday"] - listed).dt.days <= MEMBER_DAYS
+    last = last[last["friday"] < last["friday"].max() - pd.Timedelta(days=21)]
+    return last.reset_index()
 
 
 def cap_weighted(e: pd.DataFrame, ret: pd.DataFrame, *, equal: bool = False) -> pd.Series:

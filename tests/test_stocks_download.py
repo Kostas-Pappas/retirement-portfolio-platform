@@ -82,6 +82,46 @@ def test_interrupted_download_continues(tmp_path: Path, stop: int) -> None:
     assert not set(broken.asked[:stop]) & set(again.asked) & answered
 
 
+class _StopsAfterOnePrice(FakeStocks):
+    """Breaks off after one answered price query; ``busy``: batches fail, so they are split."""
+
+    def __init__(self, busy: bool) -> None:
+        super().__init__()
+        self.busy, self.answered = busy, 0
+
+    def execute(self, query: str) -> list[_Item]:
+        if "SPLITS" in query:
+            if self.answered:
+                raise KeyboardInterrupt
+            if self.busy and query.count("Equity") > 1:
+                raise RuntimeError("busy")
+            self.answered += 1
+        return super().execute(query)
+
+
+def test_two_interruptions_around_a_split_batch_keep_no_row_twice(tmp_path: Path) -> None:
+    for busy in (True, False):  # stored in parts first, answered whole in the next session
+        with pytest.raises(KeyboardInterrupt):
+            _run(tmp_path, _StopsAfterOnePrice(busy))
+    b = _run(tmp_path, FakeStocks())
+    assert not _rows(b, "price").duplicated(["ID", "DATE"]).any()
+    assert not [q for q in b.queries if q.query_id.startswith("price__0-000-")]
+
+
+def test_a_failed_list_is_asked_again_before_the_day_before(tmp_path: Path) -> None:
+    class Once(FakeStocks):
+        failed = False
+
+        def execute(self, query: str) -> list[_Item]:
+            if "BIG Index" in query and "2005-06-30" in query and not self.failed:
+                self.failed = True
+                raise RuntimeError("busy")
+            return super().execute(query)
+
+    q = next(q for q in _run(tmp_path, Once()).queries if q.query_id == "members__big__20050630")
+    assert "2005-06-30" in q.bql
+
+
 def test_stops_when_bloomberg_is_down(tmp_path: Path) -> None:
     class Down(FakeStocks):
         def execute(self, query: str) -> list[_Item]:
