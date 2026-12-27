@@ -16,10 +16,18 @@ from rpp.research.simulation import (
     OPEN,
     PASS,
     WEAK,
+    Setting,
+    SimulationReport,
     SimulationStudy,
+    _needed,
+    _past,
+    _Run,
+    _sensitivities,
     confirmed,
+    factor_history,
     load_simulation,
     matched,
+    monthly_history,
     run_simulation,
     verdict,
     with_stocks,
@@ -44,6 +52,7 @@ from rpp.simulation.policies import (
     paired,
     quantile_draws,
     stock_growth,
+    summary,
 )
 
 CONFIG = Path(__file__).parents[1] / "config"
@@ -286,18 +295,22 @@ def _inputs(study: SimulationStudy) -> Any:
     return SimpleNamespace(histories=histories, data=data, capital_eur=400_000.0)
 
 
-def test_the_study_runs_from_end_to_end(monkeypatch: pytest.MonkeyPatch) -> None:
-    study = replace(STUDY, paths=300, draws=20, stock_shares=(0.2,),
-                    extra_return=(-0.03, 0.0, 0.03), tracking_error={20: 0.089})  # fmt: skip
-    x = _inputs(study)
-    draft = replace(
-        A, status="draft", cases={k: A.cases[k] for k in ("gap_narrows", "stagflation")}
-    )
-    monkeypatch.setattr(study_module, "load_assumptions", lambda _: draft)
-    with pytest.raises(ValueError, match="freeze"):
-        run_simulation(study, x, lambda _: None)
-    rep = run_simulation(study, x, lambda _: None, allow_draft=True)
-    t = rep.tables
+SMALL = replace(STUDY, paths=300, draws=20, stock_shares=(0.2,), extra_return=(-0.03, 0.0, 0.03),
+                tracking_error={20: 0.089})  # fmt: skip
+DRAFT = replace(A, status="draft", cases={k: A.cases[k] for k in ("gap_narrows", "stagflation")})
+
+
+@pytest.fixture(scope="module")
+def report() -> SimulationReport:
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(study_module, "load_assumptions", lambda _: DRAFT)
+        with pytest.raises(ValueError, match="freeze"):
+            run_simulation(SMALL, _inputs(SMALL), lambda _: None)
+        return run_simulation(SMALL, _inputs(SMALL), lambda _: None, allow_draft=True)
+
+
+def test_the_study_runs_from_end_to_end(report: SimulationReport) -> None:
+    study, rep, t = SMALL, report, report.tables
     assert len(t["portfolios"]) == 4 * 2 * len(study.portfolios)
     p0 = t["portfolios"][t["portfolios"]["portfolio"] == "P0"]
     assert (p0["median_gain"] == 0).all()
@@ -307,6 +320,255 @@ def test_the_study_runs_from_end_to_end(monkeypatch: pytest.MonkeyPatch) -> None
     assert {"certain", "few_us", "other_seed"} <= set(t["sensitivities"]["sensitivity"])
     text = study_module._markdown(rep, "test")
     assert "Nothing is selected here" in text and "nan" not in text
+
+
+# ---- the figures in the tables, each worked out a second time -------------------------------
+@pytest.fixture(scope="module")
+def setting() -> Setting:
+    """The paths of the main method in the middle case, as the report used them."""
+    run = _Run(SMALL, DRAFT, _inputs(SMALL))
+    return run.setting(SMALL.methods["fat"], DRAFT.cases["gap_narrows"])[0]
+
+
+def _end(s: Setting, p: Plan, growth: Any = None, tax: Any = None, later: Any = None) -> Any:
+    """Real wealth after 20 years, with the charges written out."""
+    c = Charges(STUDY.drag, STUDY.trade, tax or {"gold": 0.15}, later)
+    v = follow(p, growth or s.growth, c)[:, -1]
+    return 400_000 * v / np.prod(s.markets.prices, axis=1)
+
+
+def _shares(s: Setting, extra: float, error: float, base: str = "world") -> dict[str, Any]:
+    """Growth with the individual shares; their gap follows the volatility of each path."""
+    gap = np.maximum(error * s.markets.scale[:, None] / np.sqrt(12) * s.noise, -0.9)
+    return {**s.growth, "stocks": s.growth[base] * (1 + gap) * (1 + extra) ** (1 / 12)}
+
+
+def _only(t: pd.DataFrame, **where: Any) -> Any:
+    got = t[np.logical_and.reduce([t[k] == v for k, v in where.items()])]
+    assert len(got) == 1
+    return got.iloc[0]
+
+
+def _gap(a: Any, b: Any) -> list[float]:
+    return [np.median(a) - np.median(b), np.percentile(a, 5) - np.percentile(b, 5)]
+
+
+def test_the_figures_of_a_path_by_hand() -> None:
+    rng = np.random.default_rng(6)
+    v = np.c_[[1.0, 1.0], np.exp(rng.normal(0.004, 0.04, (2, 240))).cumprod(1)]
+    prices = np.exp(rng.normal(0.004, 0.003, (2, 240)))
+    got = figures(v, prices, 100.0, [5, 20])
+    for k in range(2):
+        nominal = pd.Series(v[k])
+        real = 100 * nominal / np.r_[1, prices[k].cumprod()]
+        want = {
+            "real_5": real[60], "real_20": real[240],
+            "fall": (nominal / nominal.cummax() - 1).min(),
+            "real_fall": (real / real.cummax() - 1).min(),
+            "worst_real_year": real.pct_change(12).min(),
+            "worst_real_decade": ((real / real.shift(120)) ** (1 / 10) - 1).min(),
+            "volatility": nominal.pct_change().std() * np.sqrt(12),
+        }  # fmt: skip
+        for name, x in want.items():
+            assert got[name][k] == pytest.approx(x), name
+
+
+def test_the_summary_by_hand() -> None:
+    n = 200
+    f = {"real_20": np.arange(1.0, n + 1), "fall": -np.arange(1.0, n + 1) / 1000,
+         "volatility": np.full(n, 0.1), "years_below_real_peak": np.arange(n) / 10}  # fmt: skip
+    got = summary(f, 50.5, [20])
+    for q in (5, 10, 50, 90):
+        assert got[f"real_20_p{q}"] == pytest.approx(1 + (n - 1) * q / 100)
+    assert got["real_20_worst5"] == pytest.approx(5.5) and got["real_20_loss"] == 0.25
+    assert got["fall_p50"] == pytest.approx(-0.1005) and got["fall_p5"] == pytest.approx(-0.19005)
+    assert got["years_below_real_peak_p90"] == pytest.approx(17.91)
+
+
+def test_the_rows_of_the_main_tables(report: SimulationReport, setting: Setting) -> None:
+    s, t = setting, report.tables
+    keys = {"method": "fat", "case": "gap_narrows"}
+    p0, half = (_end(s, STUDY.plan(k)) for k in ("P0", "S50"))
+    row = _only(t["portfolios"], portfolio="S50", **keys)
+    assert row["real_20_p50"] == pytest.approx(np.median(half))
+    assert row["real_20_loss"] == pytest.approx((half < 400_000).mean())
+    assert [row["median_gain"], row["p5_gain"]] == pytest.approx(_gap(half, p0))
+    assert row["behind_p0"] == pytest.approx((half < p0).mean()) and row["behind_p0"] != 0.5
+
+    rm = _end(s, matched(SMALL, DRAFT, 0.2, 0.089))
+    for extra in (0.0, 0.03):
+        own = _end(s, with_stocks(STUDY.plan("P0"), 0.2), _shares(s, extra, 0.089))
+        row = _only(t["stocks"], extra_return=extra, **keys)
+        assert [row["median_gain"], row["p5_gain"]] == pytest.approx(_gap(own, p0))
+        assert [row["median_gain_rm"], row["p5_gain_rm"]] == pytest.approx(_gap(own, rm))
+
+
+def test_the_tax_table(report: SimulationReport, setting: Setting) -> None:
+    s, t = setting, report.tables["taxes"]
+    funds = ("world", "emerging", "bonds_eur", "bonds_us_hedged", "cash")
+    denied = dict.fromkeys(funds, 0.15) | {"gold": 0.15}
+    art5b = dict.fromkeys((*funds, "stocks", "gold"), 0.07)
+    label = "20% in 20 companies"
+    mix, growth = with_stocks(STUDY.plan("P0"), 0.2), _shares(s, 0.0, 0.089)
+    for tax, rates, later in (("TAX-CUSTOM", {"gold": 0.15}, None),
+                              ("TAX-UCITS-DENIED", denied, None),
+                              ("TAX-ART5B", art5b, (180, {"gold": 0.15}))):  # fmt: skip
+        p0 = _end(s, STUDY.plan("P0"), None, rates, later)
+        for name, plan, g in (("AU10", STUDY.plan("AU10"), None), (label, mix, growth)):
+            want = _end(s, plan, g, rates, later)
+            row = _only(t, tax=tax, portfolio=name)
+            assert row["real_20_p50"] == pytest.approx(np.median(want))
+            # P0 pays the same taxes.
+            assert [row["median_gain"], row["p5_gain"]] == pytest.approx(_gap(want, p0))
+
+
+def test_mixes_made_from_the_regions(report: SimulationReport, setting: Setting) -> None:
+    s, g = setting, setting.growth
+
+    def held(us: Any, part: float) -> Any:
+        """Monthly growth of an amount split once and then left alone."""
+        value = part * us.cumprod(1) + (1 - part) * g["developed"].cumprod(1)
+        return value / np.c_[np.ones(len(value)), value[:, :-1]]
+
+    years = (np.arange(240) + 0.5) / 12
+    carry = 0.014 * np.maximum(1 - years / 10, 0)
+    np.testing.assert_allclose(g["world"], held(g["us"], A.us_weight))
+    np.testing.assert_allclose(g["few_us"], held(g["us"], 0.27))
+    # Hedged: the return in dollars, less the gap between the overnight rates.
+    in_dollars = g["us"] * g["eurusd"] * (1 - carry / 12)
+    np.testing.assert_allclose(g["world_hedged"], held(in_dollars, A.us_weight))
+
+    p0, plan = _end(s, STUDY.plan("P0")), with_stocks(STUDY.plan("P0"), 0.2)
+    want = _end(s, plan, _shares(s, 0.0, STUDY.few_us_tracking_error[20], "few_us"))
+    row = _only(
+        report.tables["sensitivities"], sensitivity="few_us", portfolio="20% in 20 companies"
+    )
+    assert [row["median_gain"], row["p5_gain"]] == pytest.approx(_gap(want, p0))
+
+
+def test_each_sensitivity_changes_what_it_says() -> None:
+    seen: list[Any] = []
+
+    class Paths:
+        def stocks(self, extra: float, error: float) -> None:
+            assert extra == 0
+            seen[-1].error = error
+
+    def setting(m: Method, case: Any, a: Any, seed: Any, uncertain: bool) -> Any:
+        seen.append(SimpleNamespace(m=m, case=case, a=a, seed=seed, uncertain=uncertain))
+        return Paths(), None
+
+    run: Any = SimpleNamespace(study=STUDY, a=A, rows={"sensitivities": []}, setting=setting,
+                               compare=lambda s, plans: [])  # fmt: skip
+    _sensitivities(run, lambda _: None)
+    got = {d["id"]: x for d, x in zip(STUDY.sensitivities, seen, strict=True)}
+    fat, boot = STUDY.methods["fat"], STUDY.methods["bootstrap"]
+    same = {"m": fat, "case": MIDDLE, "a": A, "seed": None, "uncertain": True, "error": 0.089}
+    want: dict[str, dict[str, Any]] = {
+        "certain": {"uncertain": False},
+        "wide_gap": {"error": pytest.approx(0.089 * 1.2)},
+        "high_vol": {"case": replace(MIDDLE, volatility=1.2)},
+        "low_vol": {"case": replace(MIDDLE, volatility=0.8)},
+        "stock_bond_up": {},
+        "unsure": {"a": replace(A, uncertainty={**A.uncertainty, "shares_common": 2.0,
+                                                "shares_regional": 1.2})},
+        "fast_inflation": {"a": replace(A, inflation_half_life=5.0)},
+        "short_blocks": {"m": replace(boot, block_months=6.0)},
+        "long_blocks": {"m": replace(boot, block_months=24.0)},
+        "other_seed": {"seed": 7},
+    }  # fmt: skip
+    assert got.keys() == want.keys()
+    i, j = A.order.index("us"), A.order.index("bonds_eur")
+    moved = got.pop("stock_bond_up").case
+    assert moved.stock_bond == 0.6 and moved.correlation[i, j] == pytest.approx(0.6)
+    for name, x in got.items():
+        for key, value in (same | want[name]).items():
+            if key == "case":
+                fields = ("id", "volatility", "stock_bond", "first", "long_run")
+                for f in fields:
+                    assert getattr(x.case, f) == getattr(value, f), name
+                assert np.array_equal(x.case.correlation, MIDDLE.correlation)
+            elif key == "a":
+                assert x.a.uncertainty == value.uncertainty, name
+                assert x.a.inflation_half_life == value.inflation_half_life, name
+            else:
+                assert getattr(x, key) == value, (name, key)
+
+
+def test_the_needed_return_is_read_from_the_right_line() -> None:
+    e = [0.0, 0.01, 0.02, 0.03]
+    t = pd.DataFrame({
+        "method": "fat", "case": "c", "stock_share": 0.2, "companies": 20, "extra_return": e,
+        "median_gain": [-10_000.0, 10_000, 30_000, 50_000],
+        "p5_gain": [-30_000.0, -20_000, -10_000, 10_000],
+        "p5_gain_rm": [-10_000.0, 30_000, 40_000, 50_000], "verdict": [FAIL, WEAK, ALONE, PASS],
+    })  # fmt: skip
+    other = t.assign(method="bootstrap", median_gain=0.0, p5_gain=0.0, verdict=PASS)
+    got = _needed(STUDY, pd.concat([t, other]), A).iloc[0]
+    assert got["median_equal"] == pytest.approx(0.005)
+    assert got["median_hurdle"] == pytest.approx(0.015)
+    assert got["p5_equal"] == pytest.approx(0.025)
+    assert got["p5_equal_rm"] == pytest.approx(0.0025)
+    assert got["lowest_tested_pass"] == 0.02 and got["second_method"] == "yes"
+    low = _needed(STUDY, t.assign(median_gain=-1.0, verdict=FAIL), A).iloc[0]
+    assert low[["median_equal", "lowest_tested_pass"]].isna().all()
+
+
+def test_the_past_years_are_placed_in_real_terms() -> None:
+    # 2005 brings 1% a month and 2006 nothing; prices rise by 0.2% a month.
+    days = pd.date_range("2005-01-31", "2007-06-30", freq="ME")
+    past = pd.DataFrame(0.0, days, [*STUDY.plan("P0").start, "inflation"])
+    past["inflation"] = np.log(1.002)
+    past.loc["2005", list(STUDY.plan("P0").start)] = np.log(1.01)
+    # Ten simulated years on one path: real returns of -5% to 13%, with prices up 12% a year.
+    real = np.arange(-0.05, 0.14, 0.02)
+    prices = np.full((1, 120), 1.12 ** (1 / 12))
+    line = np.repeat((1 + real) ** (1 / 12), 12)[None, :].cumprod(1) * prices.cumprod(1)
+    paths: Any = SimpleNamespace(value=lambda p: np.c_[[1.0], line],
+                                 markets=SimpleNamespace(prices=prices))  # fmt: skip
+    run: Any = SimpleNamespace(study=STUDY, past=past, rows={"past": []})
+    _past(run, paths, "fat")
+    got = pd.DataFrame(run.rows["past"]).set_index("year")
+    assert list(got.index) == [2005, 2006]  # 2007 is not complete
+    want = [(1.01 / 1.002) ** 12 - 1, 1.002**-12 - 1]  # 10.0% and -2.4%
+    assert got["real_return"].to_numpy() == pytest.approx(want)
+    assert got["place"].to_numpy() == pytest.approx([0.8, 0.2])
+
+
+def test_the_history_of_the_factors() -> None:
+    x = _inputs(STUDY)
+    made_up, fixed = x.data.series, dict[str, pd.Series]()
+    x.data.series = lambda i, f: fixed.setdefault(i, made_up(i, f))
+    r = monthly_history(STUDY, A, x)
+
+    def change(level: pd.Series) -> pd.Series:
+        return np.log(level / level.shift()).loc[r.index]
+
+    fx = change(fixed["EURUSD Curncy"])
+    us = change(x.histories["EQ_NORTH_AMERICA"].series["level"])
+    assert "us" in A.in_dollars and r.index[0] == pd.Timestamp("2000-01-31")
+    np.testing.assert_allclose(r["us"], us + fx)
+    parts = {"EQ_EUROPE": 0.65, "EQ_JAPAN": 0.22, "EQ_PACIFIC_EX_JAPAN": 0.13}
+    simple = sum(w * np.expm1(change(x.histories[b].series["level"])) for b, w in parts.items())
+    np.testing.assert_allclose(r["developed"], np.log1p(simple))
+
+    # Real inflation comes in waves; a season in prices is taken out before the blocks are drawn.
+    r["inflation"] = r["inflation"].rolling(12, min_periods=1).mean()
+    f = factor_history(A, r, 12)
+    season = pd.Series(np.sin(np.arange(12)) / 50, range(1, 13))
+    moved = r.assign(inflation=r["inflation"] + season.loc[r.index.month].to_numpy())
+    np.testing.assert_allclose(factor_history(A, moved, 12), f, atol=1e-9)
+    other = [k for k in range(N) if A.order[k] != "inflation"]
+    np.testing.assert_allclose(f[:, other].std(0), 1)
+
+    # Blocks of it, with the persistence of the simulation, move 12-month inflation as assumed.
+    s = draw(STUDY.methods["bootstrap"], MIDDLE.correlation, A.order, 2000, 240, 9, f)
+    m = simulate(A, MIDDLE, s, uncertain=False, lift=dict.fromkeys(("bonds_eur", "bonds_us_hedged"),
+                                                                 np.zeros(240)))  # fmt: skip
+    level = np.log(m.prices).cumsum(1)
+    year = np.exp(level[:, 72:] - level[:, 60:-12]) - 1
+    gap = year - year.mean(0)
+    assert gap.std() == pytest.approx(A.volatility["inflation_12m"], rel=0.1)
 
 
 def test_a_basket_is_left_alone() -> None:
