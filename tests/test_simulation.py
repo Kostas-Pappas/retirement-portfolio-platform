@@ -16,12 +16,12 @@ from rpp.research.simulation import (
     OPEN,
     PASS,
     WEAK,
+    Run,
     Setting,
     SimulationReport,
     SimulationStudy,
     _needed,
     _past,
-    _Run,
     _sensitivities,
     confirmed,
     factor_history,
@@ -326,7 +326,7 @@ def test_the_study_runs_from_end_to_end(report: SimulationReport) -> None:
 @pytest.fixture(scope="module")
 def setting() -> Setting:
     """The paths of the main method in the middle case, as the report used them."""
-    run = _Run(SMALL, DRAFT, _inputs(SMALL))
+    run = Run(SMALL, DRAFT, _inputs(SMALL))
     return run.setting(SMALL.methods["fat"], DRAFT.cases["gap_narrows"])[0]
 
 
@@ -460,6 +460,7 @@ def test_each_sensitivity_changes_what_it_says() -> None:
 
     run: Any = SimpleNamespace(study=STUDY, a=A, rows={"sensitivities": []}, setting=setting,
                                compare=lambda s, plans: [])  # fmt: skip
+    run.sensitivity = lambda d: Run.sensitivity(run, d)
     _sensitivities(run, lambda _: None)
     got = {d["id"]: x for d, x in zip(STUDY.sensitivities, seen, strict=True)}
     fat, boot = STUDY.methods["fat"], STUDY.methods["bootstrap"]
