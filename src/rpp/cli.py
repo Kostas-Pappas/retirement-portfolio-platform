@@ -275,6 +275,7 @@ def _study(args: argparse.Namespace) -> int:
     from rpp.research.crises import load_crises, run_crises, write_crises
     from rpp.research.methods import load_methods, run_methods, write_methods
     from rpp.research.overlays import load_overlays, run_overlays, write_overlays
+    from rpp.research.simulation import load_simulation, run_simulation, write_simulation
     from rpp.research.sleeves import load_sleeves, run_sleeves, write_sleeves
     from rpp.research.study import load_study, run_study, study_kind, write_study
     from rpp.storage.hashing import sha256_file
@@ -290,7 +291,8 @@ def _study(args: argparse.Namespace) -> int:
     mixes = load_study(files["study"]) if kind == "mixes" else None
     sleeves = load_sleeves(files["study"]) if kind == "sleeves" else None
     crises = load_crises(files["study"]) if kind == "crises" else None
-    plan = methods or overlays or mixes or sleeves or crises
+    simulation = load_simulation(files["study"]) if kind == "simulation" else None
+    plan = methods or overlays or mixes or sleeves or crises or simulation
     assert plan is not None
     blocks = plan.blocks
     x = _inputs(ws, files, blocks, None)
@@ -339,6 +341,15 @@ def _study(args: argparse.Namespace) -> int:
 
         def write(run: StagedRun, src: str) -> str:
             return write_crises(result, run, f"{src}, stocks {bundle}")
+    elif simulation:
+        files["assumptions"] = simulation.assumptions
+        ahead = run_simulation(simulation, x, say)
+        trials = sum(len(ahead.tables[k]) for k in ("portfolios", "stocks", "taxes",
+                                                    "sensitivities"))  # fmt: skip
+        ok = ahead.passed
+
+        def write(run: StagedRun, src: str) -> str:
+            return write_simulation(ahead, run, src)
     else:
         assert mixes is not None
         rep = run_study(mixes, x, context, say)

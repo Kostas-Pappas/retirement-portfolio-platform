@@ -1,0 +1,157 @@
+# Capital-market assumptions for the forward simulations (steps 5.10 and 5.11; Phase 2 section 5.1, M2-06).
+#
+# Entered by hand: the one exception to the Bloomberg-only rule. For forward simulations only, never for
+# historical walk-forward weights. The published forecasts behind them, with source, dates, currency, horizon,
+# definition and conversion, are in capital-markets-sources.yaml; the mathematics is in docs/step-5.10-assumptions.md.
+#
+# DECIDED by PK on 2026-12-26 (D5-27): first-decade returns, gold at 3.0%, all volatilities in EUR, inflation
+# volatility, the three regional scenarios. ASSUMPTIONS by Claude: correlations, the split into parts, the speed at
+# which inflation returns to its anchor, and the four extra scenarios.
+version: 2                          # 1 was the first draft; changes in docs/step-5.10-assumptions.md
+status: frozen                      # draft | frozen: the study runs on frozen files only
+date: 2026-12-26
+
+# DEFINITIONS
+# * Returns are those of the index with full dividends. The dividend tax inside a fund, fund costs and trading
+#   costs are taken off in the study, not here.
+# * A return is the compound (geometric) return a year in EUR, before inflation.
+#   The simulation is set so that the MIDDLE path earns it: the average log return is ln(1 + return).
+# * Volatility is that of simple monthly returns times the square root of 12, in EUR. All conversions use months.
+# * Inflation volatility is the spread of 12-month inflation rates, not of monthly changes.
+# * Bonds: the decided return holds for years 1-10. After that the long-run figure is the LEVEL OF YIELDS, not a
+#   return: what the funds earn follows from the path of yields, and the study reports it.
+# * eurusd is dollars per euro: +1% means that a dollar asset loses about 1% a year in EUR.
+horizon: {first_years: 10, long_run_from_year: 15}      # straight line in between
+
+returns:                            # [years 1-10, long run]
+  cash: [0.025, 0.0225]
+  bonds_eur: [0.035, 0.0325]
+  bonds_us_hedged: [0.035, 0.0325]
+  gold: [0.030, 0.025]
+long_run_shares: 0.0575             # every region: nobody leads for ever
+long_run_eurusd: 0.0
+us_weight_in_world: 0.72            # iShares Core MSCI World, holdings at 2025-12-31
+
+volatility:                         # in EUR
+  us: 0.17
+  developed: 0.165                  # developed markets outside the US
+  emerging: 0.20
+  bonds_eur: 0.06
+  bonds_us_hedged: 0.07
+  gold: 0.17
+  eurusd: 0.09
+  inflation_12m: 0.02
+
+# Shares of the US and gold are simulated in DOLLARS and converted once, so their correlations are in dollars.
+# Their dollar volatility is solved so that the EUR volatility above comes out.
+in_dollars: [us, gold]
+order: [us, developed, emerging, bonds_eur, bonds_us_hedged, gold, eurusd, inflation]
+correlations:                       # upper triangle, row by row, without the 1s
+  - [0.80, 0.70, 0.25, 0.05, 0.10, 0.30, -0.05]
+  - [0.75, 0.25, 0.00, 0.00, 0.05, -0.10]
+  - [0.15, -0.05, 0.20, 0.15, -0.10]
+  - [0.70, 0.20, 0.00, -0.30]
+  - [0.30, 0.20, -0.30]
+  - [0.40, -0.15]
+  - [0.00]
+
+inflation:
+  now: 0.037                        # euro-area HICP, 12 months to November 2026
+  anchor: 0.020
+  half_life_months: 12              # gives the 2.2% average of the first ten years and 2.0% after it
+  first_decade_mean: 0.022          # checked, not used
+
+# Regional scenarios of the first ten years. They are SEPARATE SETS WITHOUT WEIGHTS: results are shown for each and
+# never averaged. gap_narrows is the middle one of the three, not the expected result.
+# Parts add up to the return in EUR, in points a year:
+# income = dividends + buybacks net of new shares; profits = growth of TOTAL profits in money terms.
+# Growth per share would count the buybacks twice.
+regimes:
+  us_leads:
+    label: "US keeps leading"
+    us: {return: 0.075, income: 3.1, profits: 5.0, valuation: -0.6, currency: 0.0}
+    developed: {return: 0.050, income: 2.9, profits: 3.7, valuation: -1.4, currency: -0.2}
+    emerging: 0.050
+    eurusd: 0.000
+  gap_narrows:
+    label: "The gap narrows (middle case)"
+    us: {return: 0.055, income: 3.1, profits: 4.5, valuation: -1.1, currency: -1.0}
+    developed: {return: 0.063, income: 2.9, profits: 4.2, valuation: -0.6, currency: -0.2}
+    emerging: 0.060
+    eurusd: 0.010
+  reversal:
+    label: "Reversal"
+    us: {return: 0.030, income: 3.1, profits: 4.0, valuation: -2.4, currency: -1.7}
+    developed: {return: 0.075, income: 2.9, profits: 4.6, valuation: 0.2, currency: -0.2}
+    emerging: 0.070
+    eurusd: 0.017
+
+# Extra scenarios for the whole portfolio (PK, 2026-12-26). They have NO probability. First ten years;
+# the long run is the one above unless given. inflation and yield_level: where inflation and bond yields are
+# drawn to in the first ten years. stock_bond: correlation of all shares with both bond funds.
+# volatility: multiple of all volatilities. Bonds have no return here: it follows from the path of yields and is about
+# 3.5% a year in every case, because higher income makes up for lower prices over ten years.
+scenarios:
+  low_return:
+    label: "Low returns"
+    note: "shares earn less than bonds yield today, and rates end up lower for good"
+    returns: {us: 0.020, developed: 0.030, emerging: 0.030, cash: 0.015, gold: 0.020}
+    yield_level: 0.025
+    long_run: {shares: 0.040, cash: 0.015, bonds_eur: 0.0225, bonds_us_hedged: 0.0225, gold: 0.020}
+    inflation: 0.018
+    eurusd: 0.010
+  stagflation:
+    label: "Stagflation"
+    note: "inflation of about 5% for ten years, yields rise to about 7%, shares and bonds fall together"
+    returns: {us: 0.030, developed: 0.030, emerging: 0.035, cash: 0.040, gold: 0.080}
+    yield_level: 0.070
+    inflation: 0.055
+    eurusd: 0.000
+    stock_bond: 0.50
+    volatility: 1.2
+  lost_decade:
+    label: "Lost decade for shares"
+    note: "MSCI World loses 5.7% a year after inflation, as in 2000-2009. Bonds earn 3.5% (then 5.3%): yields start lower"
+    returns: {us: -0.045, developed: -0.040, emerging: 0.000, cash: 0.015, gold: 0.050}
+    yield_level: 0.015
+    inflation: 0.012
+    eurusd: 0.010
+    stock_bond: -0.20
+  repression:
+    label: "Financial repression"
+    note: "cash and yields are held below inflation for ten years"
+    returns: {us: 0.050, developed: 0.055, emerging: 0.055, cash: 0.015, gold: 0.060}
+    yield_level: 0.030
+    inflation: 0.045
+    eurusd: 0.000
+
+# Interest rates. A bond fund earns its yield and loses duration x the rise in yields.
+bonds:
+  duration: {bonds_eur: 7.0, bonds_us_hedged: 6.88}    # IBB1: iShares, 2026-12-23. DBXN: ASSUMPTION, as in step 5.9
+  convexity: {bonds_eur: 80.0, bonds_us_hedged: 55.0}  # ASSUMPTIONS, as in step 5.9
+  start_yield: {bonds_eur: 0.036, bonds_us_hedged: 0.036}   # euro 7y 3.60% (23 Dec); US 7-10y 5.0% less 1.4% hedging
+  yield_level: 0.035                # yields are drawn to it in years 1-10, then to the long-run figure above
+  half_life_years: 3.0              # speed of that move
+  inflation_pass_through: 0.25      # part of surprising inflation that moves the LEVEL yields are drawn to, never the
+                                    # yield at once: total volatility 6% and 7%, correlation -0.30 come out (tested)
+cash_rate:
+  now: 0.027
+  volatility: 0.010                 # spread of the change over a year
+  half_life_years: 3.0
+  correlation_with_yields: 0.40
+  inflation_pass_through: 0.50      # of the level, as for yields; the total of 1.0 comes out (tested)
+  floor: -0.0075
+
+# We do not know the true averages. Each path draws its own set ONCE and keeps it for all 20 years, also after year 15
+# (the volatility too). Standard deviations in points a year;
+# volatility: of the level itself, so 17% becomes 15.4 to 18.8% in two paths out of three.
+uncertainty:
+  shares_common: 1.25               # published forecasts for world shares run from 4.3% to 7.0%
+  shares_regional: 0.75             # each region on top of it
+  emerging_extra: 0.75
+  bonds: 0.40
+  cash: 0.50
+  gold: 2.0
+  eurusd: 1.0
+  inflation: 0.30
+  volatility: 0.10

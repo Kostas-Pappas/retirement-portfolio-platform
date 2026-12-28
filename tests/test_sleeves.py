@@ -333,3 +333,19 @@ def test_the_whole_study_on_made_up_data() -> None:
     assert len(h) == len(s) and h["alpha"].notna().all()
     assert set(h.loc[h["quoted"], "reading"]) == {"as happened"}
     assert (rep.tables["below_size_floor"]["below_size_floor"] == 0).all()
+
+
+def test_a_change_of_company_is_two_orders(panel: StockPanel) -> None:
+    a, b, c = np.flatnonzero(panel.keep.all(0) & panel.ok.all(0))[:3]
+    picks = np.empty((len(panel.list_week), 2, 2), dtype=np.int32)
+    picks[:] = a, b
+    picks[5:, 0, 1] = c
+    # Changes of weight are too small to be traded, so only the exchange of b for c is left.
+    policy = Policy(0.2, min_trade_eur=1e9)
+    got = simulate(panel, 0, picks, _etf(panel), np.array([0.7, 0.3]), policy, _costs(panel), 4e5)
+    assert got.orders.tolist() == [2, 0]
+    # Everything is traded: a sale or a purchase per company and list, two for the exchange.
+    got = simulate(panel, 0, picks, _etf(panel), np.array([0.7, 0.3]), Policy(0.2), _costs(panel),
+                   4e5)  # fmt: skip
+    lists = len(panel.list_week) - 1
+    assert got.orders.tolist() == [2 * lists + 1, 2 * lists]
