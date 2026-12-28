@@ -277,6 +277,7 @@ def _study(args: argparse.Namespace) -> int:
     from rpp.research.overlays import load_overlays, run_overlays, write_overlays
     from rpp.research.simulation import load_simulation, run_simulation, write_simulation
     from rpp.research.sleeves import load_sleeves, run_sleeves, write_sleeves
+    from rpp.research.spending import load_spending, run_spending, write_spending
     from rpp.research.study import load_study, run_study, study_kind, write_study
     from rpp.storage.hashing import sha256_file
     from rpp.universe.stocks.eligible import load_stock_rules, load_stock_tables
@@ -292,7 +293,8 @@ def _study(args: argparse.Namespace) -> int:
     sleeves = load_sleeves(files["study"]) if kind == "sleeves" else None
     crises = load_crises(files["study"]) if kind == "crises" else None
     simulation = load_simulation(files["study"]) if kind == "simulation" else None
-    plan = methods or overlays or mixes or sleeves or crises or simulation
+    spending = load_spending(files["study"]) if kind == "spending" else None
+    plan = methods or overlays or mixes or sleeves or crises or simulation or spending
     assert plan is not None
     blocks = plan.blocks
     x = _inputs(ws, files, blocks, None)
@@ -350,6 +352,15 @@ def _study(args: argparse.Namespace) -> int:
 
         def write(run: StagedRun, src: str) -> str:
             return write_simulation(ahead, run, src)
+    elif spending:
+        files["base"], files["assumptions"] = spending.base_file, spending.assumptions
+        paid = run_spending(spending, x, say)
+        trials = sum(len(paid.tables[k]) for k in ("portfolios", "stocks", "taxes", "crash",
+                                                   "flexibility", "sensitivities"))  # fmt: skip
+        ok = paid.passed
+
+        def write(run: StagedRun, src: str) -> str:
+            return write_spending(paid, run, src)
     else:
         assert mixes is not None
         rep = run_study(mixes, x, context, say)

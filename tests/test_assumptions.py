@@ -89,6 +89,23 @@ def test_inflation_averages_what_was_decided() -> None:
     assert path[120:].mean() == pytest.approx(0.02, abs=1e-4)
 
 
+def test_the_way_from_the_first_years_to_the_long_run() -> None:
+    assert (A.first_years, A.long_run_from) == (10, 15)
+    x = A.schedule(0.02, 0.07, 240)
+    np.testing.assert_allclose(x[:120], 0.02)
+    np.testing.assert_allclose(x[180:], 0.07)
+    np.testing.assert_allclose(np.diff(x[120:180]), 0.05 / 60)  # a straight line
+    assert x[120] == pytest.approx(0.02 + 0.05 / 120)
+
+
+def test_the_gap_of_inflation_halves() -> None:
+    a = replace(A, inflation_now=0.06, inflation_anchor=0.02, inflation_half_life=24)
+    path = a.inflation_path(replace(MIDDLE, inflation=0.03), 240)
+    want = {24: 0.045, 48: 0.0375, 72: 0.03375, 240: 0.02 + 0.03 / 2**10}
+    for month, rate in want.items():
+        assert path[month - 1] == pytest.approx(rate)
+
+
 def test_every_case_is_complete_and_valid() -> None:
     assert [k for k, c in A.cases.items() if c.regional] == ["us_leads", "gap_narrows", "reversal"]
     assert len(A.cases) == 7
