@@ -23,6 +23,7 @@ from rpp.research.simulation import (
     _needed,
     _past,
     _sensitivities,
+    _setting,
     confirmed,
     factor_history,
     load_simulation,
@@ -141,6 +142,94 @@ def test_uncertain_averages_widen_the_result() -> None:
         for u in (True, False)
     )
     assert wide > 1.03 * known
+
+
+def test_each_doubt_moves_its_own_market() -> None:
+    """Every figure of the assumptions file, in points a year, and its own draw for each path."""
+    u = {
+        "shares_common": 1.25,
+        "shares_regional": 0.75,
+        "emerging_extra": 0.75,
+        "bonds": 0.40,
+        "cash": 0.50,
+        "gold": 2.0,
+        "eurusd": 1.0,
+        "inflation": 0.30,
+        "volatility": 0.10,
+    }
+    assert A.uncertainty == u
+    s = draw(GAUSS, MIDDLE.correlation, A.order, 200, 240, 5)
+    z = s.averages.copy()
+    z[:, 9] = 0.05  # half the spread: volatility stays as it is
+    s = replace(s, averages=z)
+    # far from the floor, so that the cash rate stays linear
+    a = replace(A, rates=replace(A.rates, cash_floor=-1.0))
+    lift = dict.fromkeys(("bonds_eur", "bonds_us_hedged"), np.zeros(240))
+    known, drawn = (simulate(a, MIDDLE, s, uncertain=x, lift=lift) for x in (False, True))
+    common, fx, prices = 1.25 * z[:, 0], 1.0 * z[:, 6], 0.30 * z[:, 7]
+    want = {
+        "us": common + 0.75 * z[:, 1] - fx, "developed": common + 0.75 * z[:, 2],
+        "emerging": common + 0.75 * z[:, 3] + 0.75 * z[:, 8], "gold": 2.0 * z[:, 5] - fx,
+        "eurusd": fx,
+    }  # fmt: skip
+    assert set(A.in_dollars) == {"us", "gold"}
+    for k, x in want.items():
+        got = 1200 * np.log(drawn.growth[k] / known.growth[k])
+        np.testing.assert_allclose(got, np.tile(x[:, None], 240), atol=1e-8, err_msg=k)
+    gap = {k: 100 * (drawn.rates[k] - known.rates[k]) for k in known.rates}
+    np.testing.assert_allclose(gap["inflation"], np.tile(prices[:, None], 240), atol=1e-8)
+    # Rates are drawn to their new level: half the way in each half-life.
+    r, months = A.rates, np.arange(1, 241)
+    for k, own, part, half in (
+        ("cash", 0.50, r.cash_pass_through, r.cash_half_life),
+        ("bonds_eur", 0.40, r.yield_pass_through, r.yield_half_life),
+        ("bonds_us_hedged", 0.40, r.yield_pass_through, r.yield_half_life),
+    ):
+        level = own * z[:, 4] + part * prices
+        way = 1 - 0.5 ** (months / 12 / half)
+        np.testing.assert_allclose(gap[k], level[:, None] * way, atol=1e-8, err_msg=k)
+
+    # The doubt about volatility: every surprise of a path is larger by the same factor.
+    one = replace(s, averages=np.eye(10)[[9] * 200] * 1.0)
+    wide = simulate(a, MIDDLE, one, uncertain=True, lift=lift)
+    flat = simulate(a, MIDDLE, replace(s, factors=0 * s.factors), uncertain=False, lift=lift)
+    larger, usual = (np.log(m.growth["gold"] / flat.growth["gold"]) for m in (wide, known))
+    np.testing.assert_allclose(larger, usual * np.exp(0.1 - 0.005), atol=1e-12)
+    larger, usual = (m.rates["inflation"] - flat.rates["inflation"] for m in (wide, known))
+    np.testing.assert_allclose(larger, usual * np.exp(0.1 - 0.005), atol=1e-12)
+
+
+def test_a_setting_uses_its_case_and_its_doubt() -> None:
+    study = replace(STUDY, paths=1500)
+    lift = dict.fromkeys(("bonds_eur", "bonds_us_hedged"), np.zeros(study.months))
+
+    def link(case: str) -> float:
+        _, m = _setting(study, A, A.cases[case], GAUSS, 1.0, None, 1, True, lift)
+        shares = np.log(m.growth["us"] * m.growth["eurusd"]).ravel()
+        return float(np.corrcoef(shares, np.log(m.growth["bonds_eur"]).ravel())[0, 1])
+
+    assert A.cases["stagflation"].stock_bond == 0.5
+    assert link("stagflation") == pytest.approx(0.5, abs=0.03)
+    order = A.order
+    usual = A.correlation[order.index("us"), order.index("bonds_eur")]
+    assert usual < 0.3 and link("gap_narrows") == pytest.approx(usual, abs=0.03)
+
+    for doubt in (True, False):
+        got, known = _setting(study, A, MIDDLE, GAUSS, 1.0, None, 1, doubt, lift)
+        s = draw(GAUSS, MIDDLE.correlation, A.order, study.paths, study.months, 1)
+        want = [simulate(A, MIDDLE, s, uncertain=x, lift=lift).growth["us"] for x in (doubt, False)]
+        np.testing.assert_array_equal(got.growth["us"], want[0])
+        np.testing.assert_array_equal(known.growth["us"], want[1])
+        assert np.array_equal(*want) != doubt
+
+
+def test_the_cash_rate_stops_at_its_floor() -> None:
+    s = draw(GAUSS, MIDDLE.correlation, A.order, 300, 240, 5)
+    a = replace(A, rates=replace(A.rates, cash_volatility=0.03))
+    lift = dict.fromkeys(("bonds_eur", "bonds_us_hedged"), np.zeros(240))
+    rate = simulate(a, MIDDLE, s, uncertain=False, lift=lift).rates["cash"]
+    assert rate.min() == A.rates.cash_floor == -0.0075
+    assert 0.01 < (rate == rate.min()).mean() < 0.5
 
 
 # ---- portfolios -----------------------------------------------------------------------------
