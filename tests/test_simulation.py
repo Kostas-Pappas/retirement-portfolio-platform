@@ -290,7 +290,9 @@ def _inputs(study: SimulationStudy) -> Any:
         x = vol * (0.7 * common + 0.7 * rng.standard_normal(len(days)))
         return pd.Series(np.exp(np.cumsum(x)), days)
 
-    histories = {b: SimpleNamespace(series=pd.DataFrame({"level": level()})) for b in study.blocks}
+    histories = {
+        b: SimpleNamespace(series=pd.DataFrame({"level": level()})) for b in sorted(study.blocks)
+    }
     data = SimpleNamespace(series=lambda i, f: level(0.003 if "CPALEMU" in i else 0.03))
     return SimpleNamespace(histories=histories, data=data, capital_eur=400_000.0)
 
