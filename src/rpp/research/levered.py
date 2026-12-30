@@ -21,6 +21,7 @@ from typing import Any, ClassVar, Literal
 
 import numpy as np
 import pandas as pd
+from numpy.typing import NDArray
 from pandas.tseries.holiday import (
     AbstractHolidayCalendar,
     GoodFriday,
@@ -237,7 +238,7 @@ class Run:
         return (self.nav.iloc[1:] / before.where(before > 0) - 1).fillna(0.0)
 
 
-def _whole_contracts(wanted: np.ndarray) -> np.ndarray:
+def _whole_contracts(wanted: NDArray[np.float64]) -> NDArray[np.float64]:
     """The nearest whole number in all, shared by the contracts as closely as possible."""
     total, sign = round(abs(wanted.sum())), np.sign(wanted.sum())
     size = np.abs(wanted)
@@ -291,7 +292,7 @@ def run_futures(
     held = np.zeros(p.shape[1])
     account, costs, changes, last_want = float(capital), 0.0, 0, 0.0
 
-    def charge(amount: np.ndarray, at: np.ndarray, rate_: float) -> float:
+    def charge(amount: NDArray[np.float64], at: NDArray[np.float64], rate_: float) -> float:
         traded = np.abs(amount)
         value = np.where(traded > 0, traded * at * future.multiplier, 0.0).sum()
         return float((value * future.cost_rate + traded.sum() * future.fee) * rate_)
