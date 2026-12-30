@@ -13,3 +13,20 @@ uv run rpp study ./workspace --study config/research/core-3-stress.yaml --signal
 
 The market data is licensed and not in the repository. Reports record the hashes of the files used.
 `JSTdatasetR6.dta` is the Jordà-Schularick-Taylor database (macrohistory.net, non-commercial licence).
+
+## Result
+Both plans were cleared by the review thread before their single run (code 113f26f); the reviewer's own runs gave
+the same tables. By the fixed rules P0 stays for every rule. This selects nothing.
+
+- **Before 2001:** no rule gets a label in both periods. Trend and "Protect, then buy the dip" protect better
+  in 1971-2000 only: not settled, not disproved. Buying the dip earns nothing in either period.
+- **Risk-on/risk-off:** no label in any period. From 2015 both stress rules grow less than P0, with the whole
+  90% interval below zero.
+
+## Limits
+- Each early period is mostly one long fall (1929-45, 1973-80).
+- 62 months of German bond prices are filled in evenly, so bonds look calmer than they were before 1988.
+- The dividend of a year is spread over its months, so the US signal knows a little of the current year. With
+  last year's dividend one month of 504 changes for the dip rules and none for Trend (checked by the reviewer).
+- In the fall of 2000-03 Trend has no signal before October 2000, because the share history starts in December 1999.
+- The macrohistory.net licence is for non-commercial use.

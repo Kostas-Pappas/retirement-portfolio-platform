@@ -15,6 +15,8 @@ from rpp.research.long_history import (
     every,
     figures,
     follow,
+    judge,
+    label,
     load_long,
     markdown,
     market,
@@ -24,7 +26,7 @@ from rpp.research.long_history import (
     schedule,
     verdict,
 )
-from rpp.research.signals import load_signals
+from rpp.research.signals import AVERAGE, LEVEL, P0, load_signals
 
 REPO = Path(__file__).parents[1]
 PLAN = REPO / "config/research/core-2-long-history.yaml"
@@ -48,6 +50,45 @@ def test_trade_at_the_close_of_the_first_day() -> None:
     late = follow(m, months, {months[0]: half, months[2]: none}, 0.0)
     assert late.returns.iloc[1] == pytest.approx(0.105)
     assert figures(late, 100.0)["end_real_eur"] == pytest.approx(110.5)
+
+
+def test_real_returns_and_bonds_before_the_first_trading_day() -> None:
+    months = pd.period_range("2000-01", periods=2, freq="M")
+    r = pd.DataFrame({"shares": 0.0, "bonds": [0.0, 0.21], "cash": 0.0}, months)
+    prices = pd.Series([1.0, 1.05], months)
+    m = Market(r, pd.Series(0.0, months), prices, pd.Series(1.0, months))
+    bonds, cash = np.array([0.0, 1.0, 0.0]), np.array([0.0, 0.0, 1.0])
+    p = follow(m, months, {months[0]: bonds, months[1]: cash}, 0.0)
+    assert p.returns.iloc[1] == pytest.approx(1.21 ** (1 / 21) - 1)  # one of 21 days in bonds
+    assert p.real.iloc[1] == pytest.approx((1 + p.returns.iloc[1]) / 1.05 - 1)
+
+
+def test_labels_of_one_period() -> None:
+    study = load_long(PLAN)
+    good = {"verdict": "pass", "d_max_drawdown": 0.03, "d_worst_years_low_12": 0.001}
+
+    def got(name: str = "", **change: object) -> list[str]:
+        rows = {v: dict(good) for v in (P0, AVERAGE, LEVEL)}
+        if name:
+            rows[name].update(change)
+        return label(study, rows)
+
+    assert got() == ["candidate", "protects better"]
+    for name in (P0, AVERAGE):
+        assert got(name, verdict="inconclusive") == ["protects better"]
+    assert got(LEVEL, verdict="fail") == ["candidate", "protects better"]
+    assert got(LEVEL, d_max_drawdown=0.0299) == ["candidate"]
+    assert got(LEVEL, d_worst_years_low_12=0.0) == ["candidate"]
+
+
+def test_smaller_fall_is_a_positive_difference() -> None:
+    study = load_long(PLAN)
+    m = _market([0.0, -0.4, 0.3] * 8, [0.0] * 24)
+    x = m.returns.index
+    low, high = (follow(m, x, every(x, 12, study.book(w)), 0.0) for w in (0.2, 0.8))
+    row = judge(study, low, high)
+    want = figures(low, 1.0)["max_drawdown"] - figures(high, 1.0)["max_drawdown"]
+    assert row["d_max_drawdown"] == pytest.approx(want) and want > 0
 
 
 def _random(seed: int = 3) -> tuple[dict[str, pd.Series], pd.DataFrame]:
@@ -79,6 +120,15 @@ def test_markets_from_the_sources() -> None:
     fx = daily["USDDEM Curncy"] / DEM_PER_EUR
     w = daily["NDDUWI Index"]
     assert e.levels["1970-06"] == pytest.approx(w["1970-06"].iloc[-1] * DEM_1970 / DEM_PER_EUR)
+    # A bond month without a price lies between its neighbours at a steady growth.
+    holes = dict(daily)
+    b = daily["SPX Index"].reindex(w.index).fillna(100.0) + np.linspace(0, 50, len(w))
+    holes["REXP Index"] = b[b.index.to_period("M") != pd.Period("1975-05", "M")]
+    h = market("euro", pd.Period("1969-12", "M"), pd.Period("2000-12", "M"), holes, macro)
+    known = holes["REXP Index"]
+    step = (known["1975-06"].iloc[-1] / known["1975-04"].iloc[-1]) ** 0.5 - 1
+    assert h.returns["bonds"]["1975-05"] == pytest.approx(step)
+    assert h.returns["bonds"]["1975-06"] == pytest.approx(step)
     want = w["1980-06"].iloc[-1] * fx["1980-06"].iloc[-1]
     assert e.levels["1980-06"] == pytest.approx(want)
     assert e.first_day["1980-07"] == pytest.approx(
@@ -90,6 +140,18 @@ def test_markets_from_the_sources() -> None:
     s = daily["SPX Index"]
     got = s["1950-05"].iloc[-1] / s["1950-04"].iloc[-1] - 1 + 0.04 / 12
     assert u.returns["shares"]["1950-05"] == pytest.approx(got)
+    assert u.first_day["1950-05"] == pytest.approx(s["1950-05"].iloc[0] / s["1950-04"].iloc[-1] - 1)
+    # The US rate and prices, not the German ones; no bonds of their own.
+    other = macro.copy()
+    other.loc[other["iso"] == "USA", ["stir", "cpi"]] = 5.0
+    other.loc[(other["iso"] == "USA") & (other["year"] > 1950), "cpi"] = 10.0
+    v = market("us", pd.Period("1927-12", "M"), pd.Period("1970-12", "M"), daily, other)
+    assert v.returns["cash"]["1950-05"] == pytest.approx(1.05 ** (1 / 12) - 1)
+    assert (v.returns["bonds"] == v.returns["cash"]).all()
+    # A year's prices stand at June: halfway in December, in logarithms.
+    assert v.prices["1950-06"] == pytest.approx(5.0)
+    assert v.prices["1950-12"] == pytest.approx(5 * 2**0.5)
+    assert v.prices["1951-06"] == pytest.approx(10.0)
     with pytest.raises(ValueError, match="without data"):
         market("us", pd.Period("1927-12", "M"), pd.Period("1971-12", "M"), daily, macro)
 
@@ -133,6 +195,7 @@ def test_whole_study_on_made_up_data() -> None:
     r = t["results"].set_index(["window", "case"])
     assert r["per_year"].max() <= 5
     assert not any("into the bonds" in c for w, c in r.index if w == "us")
+    assert r.loc[("us", "P0"), "per_year"] == pytest.approx(4, abs=0.1)  # quarterly
     dear = r.loc[("us", "Trend, cost 0.50%"), "cagr"]
     assert dear < r.loc[("us", "Trend"), "cagr"]
     assert "Outcome under the rules" in markdown(study, t, "made up")
