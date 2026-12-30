@@ -275,6 +275,7 @@ def _study(args: argparse.Namespace) -> int:
     from rpp.research.crises import load_crises, run_crises, write_crises
     from rpp.research.methods import load_methods, run_methods, write_methods
     from rpp.research.overlays import load_overlays, run_overlays, write_overlays
+    from rpp.research.signals import load_signals, run_signals, write_signals
     from rpp.research.simulation import load_simulation, run_simulation, write_simulation
     from rpp.research.sleeves import load_sleeves, run_sleeves, write_sleeves
     from rpp.research.study import load_study, run_study, study_kind, write_study
@@ -292,7 +293,8 @@ def _study(args: argparse.Namespace) -> int:
     sleeves = load_sleeves(files["study"]) if kind == "sleeves" else None
     crises = load_crises(files["study"]) if kind == "crises" else None
     simulation = load_simulation(files["study"]) if kind == "simulation" else None
-    plan = methods or overlays or mixes or sleeves or crises or simulation
+    signals = load_signals(files["study"]) if kind == "signals" else None
+    plan = methods or overlays or mixes or sleeves or crises or simulation or signals
     assert plan is not None
     blocks = plan.blocks
     x = _inputs(ws, files, blocks, None)
@@ -319,6 +321,12 @@ def _study(args: argparse.Namespace) -> int:
 
         def write(run: StagedRun, src: str) -> str:
             return write_overlays(overlays, tables, starts, run, src)
+    elif signals:
+        tables, starts = run_signals(signals, x, context, say)
+        trials = len(tables["trials"])
+
+        def write(run: StagedRun, src: str) -> str:
+            return write_signals(signals, tables, starts, run, src)
     elif sleeves:
         files["stocks"] = args.config / "universe" / "stocks.yaml"
         rules, stock_data = load_stock_rules(files["stocks"]), load_stock_tables(ws)

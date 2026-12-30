@@ -1,0 +1,78 @@
+# Core signals, part 1: trend and buying the dip inside the ETF core (scope adopted by PK 2026-12-30).
+#
+# WRITTEN BEFORE THE RESULTS (M2-08). Known when this file was written: all results of steps 5.6 to 5.11
+# for fixed mixes since 2005, that a volatility target did not beat a fixed mix, how shares moved since
+# 2000, and what is published about 10-month trend rules (they did well in 2000-02 and 2008 and lost in
+# fast recoveries such as 2020). So the past is not unseen: a pass here is weak evidence. No rule below
+# had been run on our data.
+#
+# QUESTION. Does moving part of the core a few times a year, on the trend of shares or on their falls, do
+# better than holding the core still? Age, spending and savings play no part.
+#
+# THE CORE is tested as a portfolio of its own, with P0's weights (72% shares). TQQQ, stacking and the
+# conviction stocks come later; so does the 65% to 85% range, which is the core's share of the whole.
+#
+# RULES. Looked at on the first day of each month, on month-end levels of the core's shares (world and
+# emerging markets 64 : 8, in EUR with dividends) up to the day before; traded that day at the close.
+# * Trend: shares below the average of their last 10 month-ends (the latest one included): 20 points of
+#   the portfolio leave shares for a euro money market fund. Back when shares are above the average.
+# * Buy the dip: shares 10%, 20%, 30% below their highest month-end since December 1999: 5 points more
+#   shares at each step, paid from the bonds. The steps are sold when shares reach a new high.
+# * Buy the dip, confirmed: the same, but a step is only bought while the trend is positive.
+# * Protect, then buy the dip: the trend cut while the trend is negative; otherwise the confirmed steps.
+# At each change all weights go back to target. They also do each January. AT MOST FIVE ADJUSTMENTS A
+# CALENDAR YEAR, January included; a sixth waits until January. Sizes, 10 months and the steps are
+# ASSUMPTIONS from the adopted scope, not tuned.
+#
+# HOW EACH RULE IS JUDGED, after fund fees, trading costs and the base tax case:
+# * Against P0 (quarterly), and against a FIXED MIX WITH THE SAME AVERAGE WEIGHTS as the rule in that
+#   period, put back to target each January. The second shows whether the timing helps or only the level
+#   of risk. Its weights are known only afterwards: it makes the comparison fair and is not a strategy.
+# * "Candidate" needs, against BOTH, the reading of M2-07 for past data (D5-19 a) from 2015 (primary
+#   period, M2-05), and the same sign of the median from 2005 and from 2001. A candidate goes on to the
+#   simulated paths and to longer market history; it is not a recommendation.
+# * "Protects better" needs, in all three periods, against a fixed mix of the SAME VOLATILITY (January
+#   rebalancing): a smaller worst fall and the 90% interval of the difference in the year-20 5th
+#   percentile above zero. It is reported, and does not replace P0 by itself.
+# * Four rules are judged, so one of them can look good by luck. The periods overlap and hold only
+#   three large falls (2000-03, 2007-09, 2022) and one fast one (2020).
+# * From 2015 there was no long fall, which counts against rules that protect. The 2001 period starts
+#   on 2 January 2001, after the first months of the fall; before that world shares have monthly prices.
+#
+# SENSITIVITIES are shown, never ranked or chosen. The tax case in which funds are taxed on gains is shown
+# for the four rules, because they sell more often.
+#
+# NOT HERE: risk-on/risk-off (needs credit spreads and market volatility from Bloomberg) and the tilt on
+# market assumptions (needs valuations as they were known at the time).
+id: core-1-signals
+kind: signals
+control: {EQ_GLOBAL: 0.64, EQ_EMERGING: 0.08, FI_EUR_GOVT: 0.20, FI_UST_EURH: 0.08}    # P0
+shares: [EQ_GLOBAL, EQ_EMERGING]
+cash: FI_EUR_MONEY_MARKET
+check: quarterly            # P0's rule
+min_trade_eur: 500
+max_adjustments: 5          # per calendar year, January included
+hurdle_eur: 20000
+horizon_years: 20
+bootstrap: {draws: 5000, block_months: 12, other_blocks: [6, 24], level: 0.90, seed: 61}
+windows:                    # the first decides, the others must not contradict it
+  - {id: primary, label: "2015 onward (primary)", start: 2015-01-01}
+  - {id: extended, label: "2005 onward (robustness, partly proxies)", start: 2005-01-01}
+  - {id: long, label: "2001 onward (robustness, mostly proxies)", start: 2001-01-01}
+
+rules:                      # judged
+  - {id: "Trend", trend_months: 10, cut: 0.20}
+  - {id: "Buy the dip", falls: [0.10, 0.20, 0.30], step: 0.05}
+  - {id: "Buy the dip, confirmed", falls: [0.10, 0.20, 0.30], step: 0.05, confirm_months: 10}
+  - {id: "Protect, then buy the dip", trend_months: 10, cut: 0.20, falls: [0.10, 0.20, 0.30],
+     step: 0.05, confirm_months: 10}
+sensitivities:              # shown only
+  - {id: "Trend, 8 months", trend_months: 8, cut: 0.20}
+  - {id: "Trend, 12 months", trend_months: 12, cut: 0.20}
+  - {id: "Trend, cut of 10 points", trend_months: 10, cut: 0.10}
+  - {id: "Trend, cut of 40 points", trend_months: 10, cut: 0.40}
+  - {id: "Trend, into the bonds", trend_months: 10, cut: 0.20, refuge: bonds}
+  - {id: "Trend, one month late", trend_months: 10, cut: 0.20, late_months: 1}
+  - {id: "Trend, no limit on adjustments", trend_months: 10, cut: 0.20, max_adjustments: 13}
+  - {id: "Buy the dip, falls of 15/25/35%", falls: [0.15, 0.25, 0.35], step: 0.05}
+  - {id: "Buy the dip, one month late", falls: [0.10, 0.20, 0.30], step: 0.05, late_months: 1}
