@@ -43,6 +43,7 @@ from rpp.universe.etf.build import BlockHistory
 P0 = "P0"
 P0_JANUARY = "P0, put back each January"
 AVERAGE, LEVEL = "fixed mix, same average weights", "fixed mix, same volatility"
+HELD = "fixed mix, same average held weights"
 VOL_GAP = 0.002  # largest difference in volatility for a mix of the "same" one
 CANDIDATE, PROTECTS, STAYS = "candidate", "protects better", "P0 stays"
 TINY = 1e-9
@@ -244,6 +245,23 @@ def same_volatility(
     return float(brentq(lambda s: vol(study.book(s)) - aim, lo, hi, xtol=1e-6))
 
 
+def held_average(
+    study: SignalStudy, run: Runner, window: str, label: str, mean: Mapping[str, float]
+) -> Outcome:
+    """A fixed mix whose average HELD weights are ``mean``. CHOSEN AFTER THE RESULTS: the mix of the
+    plan has ``mean`` as its January target and drifts above it in shares, which is a little too
+    hard on the rules."""
+    target = dict(mean)
+    for _ in range(6):
+        o = run.run("held average", window, _fixed(study, label, target))
+        held = _held(study, run, o)
+        if max(abs(held.get(b, 0.0) - w) for b, w in mean.items()) < 1e-4:
+            break
+        target = {b: w * mean[b] / held[b] if held.get(b, 0.0) > TINY else w
+                  for b, w in target.items()}  # fmt: skip
+    return o
+
+
 def worst(study: SignalStudy, a: Outcome, b: Outcome) -> dict[str, float]:
     """Difference in the average of the worst 12-month real returns, for every block length."""
     k = study.bootstrap
@@ -291,7 +309,7 @@ def run_signals(
         results.append({"window": w, "case": P0_JANUARY, "judged": True,
                         "shares_average": study.base, **{k: o.row[k] for k in KEEP}})  # fmt: skip
     judged: list[dict[str, Any]] = []
-    log, counts, taxed, matched = [], [], [], []
+    log, counts, taxed, matched, fairer = [], [], [], [], []
     denied = TaxScenarioId.UCITS_DENIED
 
     for main, rule in [(True, r) for r in study.rules] + [(False, r) for r in study.sensitivities]:
@@ -316,6 +334,10 @@ def run_signals(
                 level = run.run("fixed mix", w, _fixed(study, f"{rule.id}: {LEVEL}", part))
                 books[f"{rule.id}: {LEVEL}"] = (level, part)
                 versus[LEVEL] = level
+                even = held_average(study, run, w, f"{rule.id}: {HELD}", mean)
+                fairer.append({"window": w, "case": rule.id, "versus": HELD,
+                               "mix_cagr": even.row["cagr"],
+                               **judge(study, cap, on, even)})  # fmt: skip
                 gap = level.row["vol_monthly"] - on.row["vol_monthly"]
                 matched.append({"window": w, "case": rule.id, "shares": sum(part[b] for b in
                                 study.shares), "rule": on.row["vol_monthly"], "gap": gap,
@@ -369,7 +391,7 @@ def run_signals(
     tables = {
         "results": pd.DataFrame(results), "judged": j, "adjustments": pd.DataFrame(counts),
         "signal_log": pd.concat(log, ignore_index=True), "taxed_funds": pd.DataFrame(taxed),
-        "same_volatility": v,
+        "same_volatility": v, "chosen_after_results": pd.DataFrame(fairer),
         "outcomes": pd.DataFrame(found), "trials": run.trials(),
     }  # fmt: skip
     return tables, dict(run.start)
@@ -442,4 +464,9 @@ def _markdown(
                 "Sensitivities (shown only):", "",
                 table(part("results", False), cols), "",
                 table(part("judged", False), diff)]  # fmt: skip
+    out += ["", "## Chosen after the results: a fairer mix of the same average weights", "",
+            "The mix of the plan has the rule's average weights as its January target and then "
+            "drifts to more shares. This one holds them on average. It decides nothing.", "",
+            table(t["chosen_after_results"], {"window": "", **{k: f for k, f in diff.items()
+                                               if "worst" not in k}})]  # fmt: skip
     return "\n".join(out) + "\n"

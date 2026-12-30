@@ -197,6 +197,8 @@ def test_small_study(writer: tuple[RunStore, object]) -> None:
             level, average = (r.loc[(w, f"{rule.id}: {k}")] for k in (LEVEL, AVERAGE))
             assert level["vol_monthly"] == pytest.approx(on["vol_monthly"], rel=0.05)
             assert average["shares_average"] == pytest.approx(on["shares_average"])
+    fair = t["trials"][t["trials"]["used_in"].str.contains("held average")]
+    assert len(fair) and len(t["chosen_after_results"]) == 8
     assert t["adjustments"]["most_in_a_year"].max() <= 5
     assert set(t["outcomes"]["case"]) == {x.id for x in s.rules}
     assert (t["same_volatility"]["gap"].abs() < 0.01).all()
