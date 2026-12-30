@@ -259,3 +259,62 @@ def test_a_stopped_trade_ends_at_the_stop() -> None:
                                  threshold=0.05, leverage=3, reentry=how)  # type: ignore[arg-type]  # fmt: skip
         t = trades(held, close, exits)
         assert len(t) == count and t["return"].iloc[0] == pytest.approx(-0.05 / 3)
+
+
+def test_the_split_counts_contracts_not_value() -> None:
+    days = pd.bdate_range("2024-01-02", periods=2)
+    prices = pd.DataFrame({"A": [10.0, 11.0], "B": [30.0, 30.0]}, days)
+    split = pd.DataFrame(0.5, days, ["A", "B"])
+    r = run_futures(flat(days, 1.0), prices, split, FREE, flat(days, 0.0), flat(days, 1.0))
+    assert r.nav.iloc[1] == pytest.approx(41 / 40)  # one of each: 40 becomes 41
+
+
+def test_costs_fees_and_changes_are_counted() -> None:
+    days = pd.bdate_range("2024-01-02", periods=4)
+    price, par, zero = flat(days, 100.0), flat(days, 1.0), flat(days, 0.0)
+    target = pd.Series([1.0, 1.0, -1.0, 0.0], days)
+    r = run_futures(target, future=Future(1.0, 0.0, fee=0.1), cash=zero, fx=par, capital=1000.0,
+                    **one(price))  # fmt: skip
+    # 10 contracts bought: 1.00; at the next close 9.99 are wanted; then about 20 sold, 10 bought
+    assert r.nav.iloc[0] == pytest.approx(999.0)
+    assert r.nav.iloc[-1] == pytest.approx(1000 - 0.1 * 40, abs=0.01)
+    assert r.costs == pytest.approx(0.004, abs=1e-5)
+    assert r.changes == 3
+
+
+def test_the_band_does_not_hold_a_position_on_the_wrong_side() -> None:
+    days = pd.bdate_range("2024-01-02", periods=3)
+    target = pd.Series([0.01, -0.005, 0.0], days)
+    r = run_futures(target, future=FREE, cash=flat(days, 0.0), fx=flat(days, 1.0), band=0.02,
+                    **one(flat(days, 100.0)))  # fmt: skip
+    assert r.exposure.tolist() == pytest.approx([0.01, -0.005, 0.0])
+
+
+def test_a_stop_pays_to_leave() -> None:
+    days = pd.bdate_range("2024-01-02", periods=2)
+    stop = pd.Series([np.nan, 0.98], days)
+    r = run_futures(pd.Series([1.0, 0.0], days), future=Future(1.0, 0.001), cash=flat(days, 0.0),
+                    fx=flat(days, 1.0), stop_ratio=stop, **one(flat(days, 100.0)))  # fmt: skip
+    assert r.nav.iloc[1] == pytest.approx(1 - 0.001 - 0.02 - 0.001, abs=5e-5)
+    assert r.costs == pytest.approx(0.002, abs=1e-5)
+
+
+def test_qs_rsi_limits_and_trend_filter(monkeypatch: pytest.MonkeyPatch) -> None:
+    days = pd.bdate_range("2024-01-01", periods=6)
+    score = pd.Series([50.0, 10.0, 60.0, 60.1, 10.0, 50.0], days)
+    monkeypatch.setattr("rpp.research.levered.qs_rsi", lambda *_: score)
+    assert qs_rsi_signal(score, score, score).tolist() == [0, 1, 1, 0, 1, 1]  # 60 is not above 60
+    close = pd.Series([10.0, 9.0, 9.0, 9.0, 12.0, 12.0], days)  # below, then above its average
+    assert qs_rsi_signal(close, close, close, QsRsi(trend_filter=2)).tolist() == [0, 0, 0, 0, 1, 1]
+
+
+def test_vix_equal_to_vix3m_counts_as_contango() -> None:
+    d = made_up(30)
+    level = flat(d.index, 99.0)  # above the realised volatility
+    assert vol_edge_target(level, level, d["close"], "dual").iloc[-1] == -0.2
+
+
+def test_the_mix_is_reset_every_quarter_and_no_sooner() -> None:
+    days = pd.to_datetime(["2024-01-31", "2024-02-01", "2024-03-28", "2024-04-01"])
+    r = pd.DataFrame({"a": [1.0, 1.0, 0.0, 0.5], "b": 0.0}, days)
+    assert equal_weight(r).tolist() == pytest.approx([0.5, 2.0 / 3, 0.0, 0.25])

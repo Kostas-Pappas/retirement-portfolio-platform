@@ -6,7 +6,10 @@
 3. Volatility edge (Zarattini, Mele and Aziz, 2025): short or long short-term VIX futures.
 
 Every signal is known at the close of its day. ``lag=1`` trades at that same close and earns from
-the next day on (futures still trade after the share market closes); ``lag=2`` trades a day later.
+the next day on; ``lag=2`` trades a day later. The futures' settlement price stands for that close.
+Since late October 2020 they settle at 16:00 New York, when the share market closes and before the
+VIX does, so that exact price can no longer be had once the signal is final: trading minutes later,
+or on an estimate made minutes before, is an approximation of ``lag=1``.
 ``lag=0`` would earn the day the signal was made from, and is refused.
 
 The account holds euros. Gains and losses of the futures arrive in dollars and are converted at the
@@ -268,7 +271,8 @@ def run_futures(
     """Hold ``target`` times the account in the contracts named by ``split``.
 
     ``prices``: one column per contract, so a roll sells one contract and buys another at its own
-    price. ``split``: each contract's part of the position set at the close (rows sum to one).
+    price. ``split``: each contract's part of the NUMBER of contracts held after the close
+    (rows sum to one), as the S&P 500 VIX futures indices count it.
     ``cash``: the account's return on each day. ``fx``: euros per unit of the futures' currency.
     ``band``: the size changes only when it is off by more than this part of the account; rolls
     always happen. ``stop_ratio``: on a day with a value, the position is closed during the day at
@@ -321,10 +325,10 @@ def run_futures(
         same = np.sign(size) == np.sign(now)
         if same and abs(size - now) <= band:
             size = now
-        value = parts[i] * size * account
-        if (unit[value != 0] <= 0).any():
+        if (unit[parts[i] != 0] <= 0).any() and size != 0:
             raise ValueError(f"{days[i].date()}: no price for a contract to buy")
-        new = np.divide(value, unit, out=np.zeros_like(value), where=value != 0)
+        basket = float((parts[i] * unit).sum())
+        new = parts[i] * (size * account / basket) if size != 0 else np.zeros_like(held)
         if whole:
             new = _whole_contracts(new)
         cost = charge(new - held, np.nan_to_num(p[i]), euro[i])
