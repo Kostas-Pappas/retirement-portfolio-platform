@@ -1,0 +1,61 @@
+# Core signals, part 2: the same four rules on market history before 2001.
+#
+# WRITTEN BEFORE THE RESULTS (M2-08). Known when this file was written: the results of part 1 from 2001
+# (core-1-signals), and what is published about trend rules, which were partly found on this same
+# history. Read before the run: starts, gaps and largest moves of the series, and that shares alone fell 52%
+# (euro period, December 1974) and 84% (US period, June 1932) on month-ends. No rule's result.
+#
+# QUESTION. In part 1 the trend cut lowered the worst fall in 2000-03 and 2007-09 and cost growth from 2015.
+# Does it also protect in years that part 1 did not use? The rules, sizes and the limit of five
+# adjustments are those of part 1, UNCHANGED. They are assumptions by Claude, not approved by PK.
+#
+# TWO PERIODS THAT DO NOT OVERLAP, with each other or with part 1:
+# * euro, 1971-2000: an investor in German marks, turned into euros at the fixed rate. World shares
+#   (NDDUWI, monthly, net dividends, in dollars, changed at the day's dollar rate), German government
+#   bonds (REXP; before 1988 one price a month on about the 28th, missing months filled in between), cash at
+#   the German short rate and German prices (macrohistory.net, one figure a year). In 1970 the dollar is
+#   set to DEM 3.66, only to start the 10-month average. No emerging markets. In 1971 the
+#   price index is weekly, so the "first trading day" is up to a week late.
+# * us, 1929-1970: an American investor. S&P 500 price index plus the year's dividend in twelve parts, cash at
+#   the US short rate, US prices (macrohistory.net). Without monthly bond prices, the 28% in bonds are held
+#   in cash. So here a dip step is paid from cash.
+#
+# HOW. Monthly model, no ledger: a decision uses month-ends before the day; the trade is made at the close
+# of the first trading day of the month (day's move from the price index); bonds and cash earn 1/21 of the
+# month until then. Cost 0.10% of the amount bought and of the amount sold, an ASSUMPTION. No fund costs
+# and no tax: they are left out for every portfolio alike.
+#
+# HOW IT IS JUDGED, as in part 1 with one correction: the mix with the same average weights now HOLDS
+# these weights on average (in part 1 it drifted above them, found after its results).
+# * "Candidate" in a period: the reading of M2-07 for past data (D5-19 a) against BOTH P0 (quarterly) and
+#   the fixed mix of the same average weights (January).
+# * "Protects better" in a period: against a fixed mix of the same volatility (January), a worst month-end
+#   fall at least 3 points smaller AND the 90% interval of the difference in the average of the worst 5%
+#   of 12-month real returns above zero (paired blocks of 12 months; 6 and 24 are shown).
+# * A label counts only if BOTH periods give it. One period alone is reported as "one period only".
+# * Four rules, two labels: one by luck is possible. A label does not replace P0. It sends the rule to the
+#   simulated paths; part 1's fail from 2015 stays next to it.
+#
+# LIMITS. World shares were never one fund before the 1990s. Dollar moves are large for a mark investor. The
+# US period holds the crash of 1929-32, when prices, rates and markets were unlike today's.
+#
+# SENSITIVITIES are shown, never ranked: other months and sizes, one month late, cost 0.50%, and for the
+# euro period the refuge in bonds.
+id: core-2-long-history
+kind: long_history
+rules_from: core-1-signals.yaml
+shares: 0.72
+max_adjustments: 5
+hurdle_eur: 20000
+horizon_years: 20
+capital_eur: 400000
+cost: 0.0010
+dear_cost: 0.0050
+bootstrap: {draws: 5000, block_months: 12, other_blocks: [6, 24], level: 0.90, seed: 62}
+protects: {worst_share: 0.05, fall_points: 0.03}
+periods:
+  - {id: euro, label: "1971 to 2000, investor in marks (euros)", start: 1971-01, end: 2000-12}
+  - {id: us, label: "1929 to 1970, American investor", start: 1929-01, end: 1970-12}
+sensitivities: ["Trend, 8 months", "Trend, 12 months", "Trend, cut of 10 points", "Trend, cut of 40 points",
+                "Trend, into the bonds", "Trend, one month late", "Buy the dip, falls of 15/25/35%",
+                "Buy the dip, one month late"]

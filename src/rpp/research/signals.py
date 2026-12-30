@@ -12,6 +12,7 @@ and every period starts with the weights in force on its first day.
 from __future__ import annotations
 
 import json
+import zipfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import date
@@ -60,11 +61,17 @@ class Rule:
     confirm_months: int = 0  # a step is bought only while this trend is positive
     late_months: int = 0  # act on levels this many months old
     max_adjustments: int = 5
+    stress_months: int = 0  # stress: every series of ``stress`` above its average of so many months
+    stress: tuple[str, ...] = ()  # with a trend as well, the cut needs both
 
     def __post_init__(self) -> None:
-        if (self.trend_months > 0) != (self.cut > 0) or bool(self.falls) != (self.step > 0):
-            raise ValueError(f"{self.id}: a trend needs a cut, falls need a step")
-        if not self.trend_months and not self.falls:
+        if (self.stress_months > 0) != bool(self.stress):
+            raise ValueError(f"{self.id}: stress needs months and series")
+        if (self.trend_months + self.stress_months > 0) != (self.cut > 0) or bool(self.falls) != (
+            self.step > 0
+        ):
+            raise ValueError(f"{self.id}: a signal needs a cut, falls need a step")
+        if not self.cut and not self.falls:
             raise ValueError(f"{self.id}: does nothing")
         if self.refuge not in ("cash", "bonds"):
             raise ValueError(f"{self.id}: refuge {self.refuge!r}")
@@ -91,6 +98,9 @@ class SignalStudy:
     worst_window: str  # "protects better": the period whose worst years count
     rules: Sequence[Rule]
     sensitivities: Sequence[Rule]
+    stress: Mapping[str, str]  # name of a stress series -> Bloomberg code
+    held_average: bool  # the mix with the same average weights holds them (from part 3 on)
+    episodes: Sequence[tuple[str, pd.Period, pd.Period]]  # falls whose first cut is shown
 
     def __post_init__(self) -> None:
         ids = [r.id for r in (*self.rules, *self.sensitivities)]
@@ -101,6 +111,8 @@ class SignalStudy:
         if self.worst_window not in {w.id for w in self.windows}:
             raise ValueError(f"unknown period {self.worst_window!r}")
         for r in (*self.rules, *self.sensitivities):
+            if not set(r.stress) <= set(self.stress):
+                raise ValueError(f"{r.id}: unknown stress series")
             if r.cut >= self.base or self.base + len(r.falls) * r.step >= 1:
                 raise ValueError(f"{r.id}: shares would leave the range 0 to 100%")
 
@@ -130,7 +142,17 @@ def load_signals(path: Path) -> SignalStudy:
 
     def read(key: str) -> list[Rule]:
         most = {"max_adjustments": int(raw["max_adjustments"])}
-        return [Rule(**{**most, **r, "falls": tuple(r.get("falls", ()))}) for r in raw[key]]
+        return [
+            Rule(
+                **{
+                    **most,
+                    **r,
+                    "falls": tuple(r.get("falls", ())),
+                    "stress": tuple(r.get("stress", ())),
+                }
+            )
+            for r in raw[key]
+        ]
 
     return SignalStudy(
         id=str(raw["id"]), control=raw["control"], shares=raw["shares"], cash_block=raw["cash"],
@@ -140,6 +162,9 @@ def load_signals(path: Path) -> SignalStudy:
         worst_share=float(raw["protects"]["worst_share"]),
         fall_points=float(raw["protects"]["fall_points"]),
         worst_window=str(raw["protects"]["worst_window"]),
+        stress=raw.get("stress", {}), held_average=bool(raw.get("held_average", False)),
+        episodes=[(str(e["id"]), pd.Period(e["start"], "M"), pd.Period(e["end"], "M"))
+                  for e in raw.get("episodes", [])],
         rules=read("rules"), sensitivities=read("sensitivities"),
     )  # fmt: skip
 
@@ -155,8 +180,39 @@ def month_ends(histories: Mapping[str, BlockHistory], weights: Mapping[str, floa
     return growth.cumprod()
 
 
-def decisions(levels: pd.Series, rule: Rule, base: float) -> pd.DataFrame:
+def read_stress(path: Path, codes: Mapping[str, str]) -> pd.DataFrame:
+    """Month-end levels of the stress series from the download of 30 December 2026. A month without
+    a figure stays empty."""
+    with zipfile.ZipFile(path) as z, z.open("1_stress.csv") as f:
+        d = pd.read_csv(f, usecols=["ID", "DATE", "VALUE"])
+    d["MONTH"] = pd.DatetimeIndex(pd.to_datetime(d["DATE"])).to_period("M")
+    last = d.sort_values("DATE").groupby(["ID", "MONTH"])["VALUE"].last().unstack("ID")
+    return pd.DataFrame({name: last[code] for name, code in codes.items()})
+
+
+def in_stress(stress: pd.DataFrame, rule: Rule) -> pd.Series:
+    """Every series above its own average of the last months, by month. A gap starts it anew."""
+    x = stress[list(rule.stress)].sort_index()
+    x = x.reindex(pd.period_range(x.index[0], x.index[-1], freq="M"))
+    empty = x.isna().any(axis=1)
+    known = x.index[~empty]
+    x = x.loc[known[0] : known[-1]]
+    gaps = x.index[x.isna().any(axis=1)]
+    x = x.loc[gaps[-1] + 1 :] if len(gaps) else x  # only the last stretch without gaps
+    mean = x.rolling(rule.stress_months).mean()
+    return (x > mean).all(axis=1)[mean.notna().all(axis=1)]
+
+
+def decisions(
+    levels: pd.Series, rule: Rule, base: float, stress: pd.DataFrame | None = None
+) -> pd.DataFrame:
     """What the rule wants on the first day of each month, from the month-ends before it."""
+    alarm = pd.Series(dtype=bool)
+    if rule.stress:
+        if stress is None:
+            raise ValueError(f"{rule.id}: no stress series")
+        alarm = in_stress(stress, rule)
+        levels = levels.loc[: alarm.index[-1]]
     lv = levels.to_numpy(float)
     need = max(rule.trend_months, rule.confirm_months, 1)
     rows: list[dict[str, Any]] = []
@@ -172,11 +228,16 @@ def decisions(levels: pd.Series, rule: Rule, base: float) -> pd.DataFrame:
         reached = sum(fall >= f - TINY for f in rule.falls)
         if not rule.confirm_months or up(i, rule.confirm_months):
             bought = max(bought, reached)
-        positive = not rule.trend_months or up(i, rule.trend_months)
         month = levels.index[i]
+        positive = not rule.trend_months or up(i, rule.trend_months)
+        if rule.stress:
+            if month < alarm.index[0]:
+                continue
+            # Without a trend rule the alarm alone decides; with one, the cut needs both.
+            positive = not alarm[month] or (rule.trend_months > 0 and positive)
         rows.append({
             "day": (month + 1 + rule.late_months).start_time.date(), "seen_to": str(month),
-            "fall": fall, "trend_positive": positive, "steps": bought,
+            "fall": fall, "risk_on": positive, "steps": bought,
             "shares": base + rule.step * bought if positive else base - rule.cut,
         })  # fmt: skip
     return pd.DataFrame(rows)
@@ -292,8 +353,34 @@ def outcome(study: SignalStudy, judged: pd.DataFrame, matched: bool = True) -> s
     return STAYS
 
 
+def first_cuts(study: SignalStudy, levels: pd.Series, log: pd.DataFrame) -> pd.DataFrame:
+    """For each fall: the first cut of a rule, and how far shares were down at that month-end."""
+    rows = []
+    for name, start, end in study.episodes:
+        lv = levels.loc[start:end]
+        fall = lv / lv.cummax() - 1
+        for case, g in log.groupby("case", sort=False):
+            days = pd.PeriodIndex(g["day"], freq="M")
+            held = g["shares"].to_numpy(float) < study.base - TINY
+            cut = days[held & (days > start) & (days <= end)]
+            before = held[days <= start]
+            already = bool(before[-1]) if len(before) else False
+            if already:
+                cut = cut[:0]
+            rows.append({
+                "fall": name, "case": case, "deepest": float(fall.min()), "cut_already": already,
+                "first_cut": str(cut[0]) if len(cut) else "",
+                "down_at_cut": float(fall[cut[0] - 1]) if len(cut) else float("nan"),
+            })  # fmt: skip
+    return pd.DataFrame(rows)
+
+
 def run_signals(
-    study: SignalStudy, x: Inputs, context: str, say: Callable[[str], None] = lambda _: None
+    study: SignalStudy,
+    x: Inputs,
+    context: str,
+    say: Callable[[str], None] = lambda _: None,
+    stress: pd.DataFrame | None = None,
 ) -> tuple[dict[str, pd.DataFrame], dict[str, date]]:
     run = Runner(study.blocks, study.windows, x, context)
     names = [w.id for w in study.windows]
@@ -313,7 +400,7 @@ def run_signals(
     denied = TaxScenarioId.UCITS_DENIED
 
     for main, rule in [(True, r) for r in study.rules] + [(False, r) for r in study.sensitivities]:
-        wanted = decisions(levels, rule, study.base)
+        wanted = decisions(levels, rule, study.base, stress)
         wanted = wanted[wanted["day"] <= max(run.end.values())]
         plan = adjustments(wanted, rule.max_adjustments)
         blocked = waited(wanted, plan)
@@ -324,9 +411,17 @@ def run_signals(
                           study.min_trade_eur)  # fmt: skip
         text = json.dumps(["signals", asdict(rule)])
         for w in names:
+            if wanted["day"].iloc[0] > run.start[w]:
+                if main:
+                    raise ValueError(f"{rule.id}: no signal at the start of {w}")
+                continue  # a sensitivity whose series start later is shown in fewer periods
             on = run.run("rule", w, start, method=text, schedule=schedule)
             mean = _held(study, run, on)
-            average = run.run("fixed mix", w, _fixed(study, f"{rule.id}: {AVERAGE}", mean))
+            title = f"{rule.id}: {AVERAGE}"
+            if study.held_average:
+                average = held_average(study, run, w, title, mean)
+            else:
+                average = run.run("fixed mix", w, _fixed(study, title, mean))
             books = {rule.id: (on, mean), f"{rule.id}: {AVERAGE}": (average, mean)}
             versus = {P0: control[w], AVERAGE: average}
             if main:
@@ -334,7 +429,11 @@ def run_signals(
                 level = run.run("fixed mix", w, _fixed(study, f"{rule.id}: {LEVEL}", part))
                 books[f"{rule.id}: {LEVEL}"] = (level, part)
                 versus[LEVEL] = level
-                even = held_average(study, run, w, f"{rule.id}: {HELD}", mean)
+                even = (
+                    average
+                    if study.held_average
+                    else held_average(study, run, w, f"{rule.id}: {HELD}", mean)
+                )
                 fairer.append({"window": w, "case": rule.id, "versus": HELD,
                                "mix_cagr": even.row["cagr"],
                                **judge(study, cap, on, even)})  # fmt: skip
@@ -394,6 +493,10 @@ def run_signals(
         "same_volatility": v, "chosen_after_results": pd.DataFrame(fairer),
         "outcomes": pd.DataFrame(found), "trials": run.trials(),
     }  # fmt: skip
+    if study.held_average:
+        del tables["chosen_after_results"]
+    if study.episodes:
+        tables["first_cuts"] = first_cuts(study, levels, tables["signal_log"])
     return tables, dict(run.start)
 
 
@@ -430,7 +533,7 @@ def _markdown(
     tax = {"case": "", "cagr": ".2%", "p0_cagr": ".2%", "after_sale_eur": ",.0f",
            "p0_after_sale_eur": ",.0f"}  # fmt: skip
     out = [
-        f"# Trend and buying the dip inside the ETF core ({study.id})", "",
+        f"# Rules that move part of the ETF core ({study.id})", "",
         f"- Source: {source}. {len(t['trials'])} different backtests, all in "
         "`tables/trials.csv`.",
         "- Research output on past data, not a forecast. After fund fees, trading costs and the "
@@ -444,7 +547,8 @@ def _markdown(
         "- From 2015 there was no long fall: a fail there means \"not shown\", not \"disproved\".",
         "", "## Outcome under the rules fixed beforehand", "",
         table(t["outcomes"], {"case": "", "outcome": ""}), "",
-        "Four rules with two labels each are judged, so one label by luck is possible.", "",
+        f"{len(study.rules)} rules with two labels each are judged, "
+        "so one label by luck is possible.", "",
         f"Mixes of the same volatility: {int((~t['same_volatility']['passed']).sum())} of "
         f"{len(t['same_volatility'])} are more than {VOL_GAP:.1%} away from their rule"
         " (`tables/same_volatility.csv`).",
@@ -464,6 +568,13 @@ def _markdown(
                 "Sensitivities (shown only):", "",
                 table(part("results", False), cols), "",
                 table(part("judged", False), diff)]  # fmt: skip
+    if "first_cuts" in t:
+        out += ["", "## When each rule first cut", "",
+                table(t["first_cuts"], {"fall": "", "case": "", "deepest": ".1%",
+                                        "cut_already": "", "first_cut": "",
+                                        "down_at_cut": ".1%"})]  # fmt: skip
+    if "chosen_after_results" not in t:
+        return "\n".join(out) + "\n"
     out += ["", "## Chosen after the results: a fairer mix of the same average weights", "",
             "The mix of the plan has the rule's average weights as its January target and then "
             "drifts to more shares. This one holds them on average. It decides nothing.", "",

@@ -1,0 +1,76 @@
+# Core signals, part 3: risk-on/risk-off from credit spreads and market volatility.
+#
+# WRITTEN BEFORE THE RESULTS (M2-08). Known when this file was written: the results of part 1. There the
+# trend cut protected in 2000-03 and 2007-09 and cost growth from 2015, when it was often out during short
+# falls. "Trend and stress together" is a rule SUGGESTED BY THOSE RESULTS and is marked as such: a pass
+# of it on these same years is weak evidence. Of the new series only starts, gaps and largest moves were read.
+#
+# QUESTION. Do credit spreads and volatility warn earlier than the trend of shares, or save it from false
+# alarms?
+#
+# STRESS. The month-end spread of US high-yield bonds (LF98OAS) AND the month-end VIX are both above the
+# average of their own last 10 months (the latest included). US figures stand for the world: US shares
+# are most of it, and the European series start later. Ten months is taken from the trend rule. The
+# scope only said that both must signal stress: the definition is an ASSUMPTION by Claude, NOT approved by PK.
+# * Risk-on/risk-off: 20 points of the portfolio leave shares for a euro money market fund while there is
+#   stress.
+# * Trend and stress together: the same cut, only while there is stress and shares are also below their
+#   10-month average.
+# Looked at on the first day of each month with the month-ends before it. All weights go back to target
+# at each change and each January; at most FIVE ADJUSTMENTS A CALENDAR YEAR, a later one waits.
+#
+# HOW EACH RULE IS JUDGED: as in part 1, version 2 (candidate: M2-07 for past data against P0 and against
+# the fixed mix of the same average weights from 2015, same sign from 2005 and 2001; protects better: worst
+# fall at least 3 points smaller than a mix of the same volatility in all three periods and the 90%
+# interval for the worst 5% of 12-month real returns above zero from 2001). One correction, found after
+# part 1: the mix of the same average weights now HOLDS them on average.
+# * Two rules, two labels: one by luck is possible, and six rules have been judged on these years by now.
+# * "Trend" of part 1 is shown for comparison, not judged again.
+# * WARNING TIME is shown for seven falls chosen from the month-ends of the shares only: the first cut
+#   and how far shares were down by then, from the highest month-end. A description, without a verdict.
+# * From 2015 there was no long fall: a fail there means "not shown", not "disproved".
+#
+# SENSITIVITIES are shown, never ranked or chosen. The European spread has no complete months before
+# August 2000, so that version is shown from 2005 only.
+id: core-3-stress
+kind: signals
+control: {EQ_GLOBAL: 0.64, EQ_EMERGING: 0.08, FI_EUR_GOVT: 0.20, FI_UST_EURH: 0.08}    # P0
+shares: [EQ_GLOBAL, EQ_EMERGING]
+cash: FI_EUR_MONEY_MARKET
+check: quarterly            # P0's rule
+min_trade_eur: 500
+max_adjustments: 5          # per calendar year, January included
+hurdle_eur: 20000
+horizon_years: 20
+held_average: true
+bootstrap: {draws: 5000, block_months: 12, other_blocks: [6, 24], level: 0.90, seed: 63}
+windows:                    # the first decides, the others must not contradict it
+  - {id: primary, label: "2015 onward (primary)", start: 2015-01-01}
+  - {id: extended, label: "2005 onward (robustness, partly proxies)", start: 2005-01-01}
+  - {id: long, label: "2001 onward (robustness, mostly proxies)", start: 2001-01-01}
+protects: {worst_share: 0.05, fall_points: 0.03, worst_window: long}
+stress: {spread: "LF98OAS Index", volatility: "VIX Index", euro_spread: "LP01OAS Index", euro_volatility: "V2X Index"}
+episodes:
+  - {id: "2000-03", start: 2000-08, end: 2003-06}
+  - {id: "2007-09", start: 2007-05, end: 2009-06}
+  - {id: "2011", start: 2011-02, end: 2011-12}
+  - {id: "2015-16", start: 2015-05, end: 2016-06}
+  - {id: "2018", start: 2018-09, end: 2019-02}
+  - {id: "2020", start: 2020-01, end: 2020-06}
+  - {id: "2022", start: 2021-12, end: 2022-12}
+
+rules:                      # judged
+  - {id: "Risk-on/risk-off", stress_months: 10, stress: [spread, volatility], cut: 0.20}
+  - {id: "Trend and stress together", stress_months: 10, stress: [spread, volatility], trend_months: 10,
+     cut: 0.20}
+sensitivities:              # shown only
+  - {id: "Trend", trend_months: 10, cut: 0.20}
+  - {id: "Spreads alone", stress_months: 10, stress: [spread], cut: 0.20}
+  - {id: "Volatility alone", stress_months: 10, stress: [volatility], cut: 0.20}
+  - {id: "Risk-on/risk-off, 8 months", stress_months: 8, stress: [spread, volatility], cut: 0.20}
+  - {id: "Risk-on/risk-off, 12 months", stress_months: 12, stress: [spread, volatility], cut: 0.20}
+  - {id: "Risk-on/risk-off, cut of 40 points", stress_months: 10, stress: [spread, volatility], cut: 0.40}
+  - {id: "Risk-on/risk-off, European series", stress_months: 10, stress: [euro_spread, euro_volatility],
+     cut: 0.20}
+  - {id: "Risk-on/risk-off, one month late", stress_months: 10, stress: [spread, volatility], cut: 0.20,
+     late_months: 1}

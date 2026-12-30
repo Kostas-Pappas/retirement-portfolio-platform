@@ -66,6 +66,65 @@ def test_dip_by_hand_and_confirmed() -> None:
     assert late["day"].iloc[1] == date(2020, 4, 1) and late["steps"].iloc[1] == 1
 
 
+def test_stress_by_hand() -> None:
+    lv = _levels(100, 110, 90, 95, 120, 121)
+    x = pd.DataFrame({"a": [1.0, 2, 3, 2, 3, 1], "b": [5.0, 4, 6, 7, 1, 1]}, lv.index)
+    both = Rule("s", cut=0.2, stress_months=2, stress=("a", "b"))
+    # a rises in February, March and May; b in March and April: both only in March.
+    got = decisions(lv, both, 0.72, x)
+    assert got["day"].iloc[0] == date(2020, 3, 1)
+    assert got["shares"].tolist() == pytest.approx([0.72, 0.52, 0.72, 0.72, 0.72])
+    one = replace(both, stress=("a",), stress_months=2)
+    assert (decisions(lv, one, 0.72, x)["shares"] < 0.6).tolist() == [
+        True,
+        True,
+        False,
+        True,
+        False,
+    ]
+    # With the trend as well: in February shares are above their average, in May too.
+    joint = replace(one, trend_months=2)
+    assert (decisions(lv, joint, 0.72, x)["shares"] < 0.6).tolist() == [False, True] + [False] * 3
+    # Figures after a month change nothing before it, and months without figures are left out.
+    y = x.copy()
+    y.iloc[4:] = 99.0
+    pd.testing.assert_frame_equal(decisions(lv, both, 0.72, y).iloc[:3], got.iloc[:3])
+    assert len(decisions(lv, both, 0.72, x.iloc[:4])) == 3
+    gap = x.copy()
+    gap.iloc[1] = np.nan  # the average starts anew after a month without a figure
+    assert decisions(lv, both, 0.72, gap)["day"].iloc[0] == date(2020, 5, 1)
+    with pytest.raises(ValueError, match="no stress"):
+        decisions(lv, both, 0.72)
+    with pytest.raises(ValueError, match="months and series"):
+        Rule("s", cut=0.2, stress_months=2)
+
+
+def test_stress_plan_and_small_study() -> None:
+    s = load_signals(REPO / "config/research/core-3-stress.yaml")
+    assert [r.id for r in s.rules] == ["Risk-on/risk-off", "Trend and stress together"]
+    assert s.held_average and len(s.episodes) == 7
+    months = pd.period_range("2019-12", "2025-12", freq="M")
+    rng = np.random.default_rng(2)
+    x = pd.DataFrame(rng.normal(size=(len(months), 4)).cumsum(axis=0), months, columns=[*s.stress])
+    s = replace(
+        s, control={"A": 0.72, "C": 0.28}, shares=["A"], cash_block="B",
+        bootstrap=replace(s.bootstrap, draws=100), sensitivities=s.sensitivities[:1],
+        worst_window="extended", episodes=[("x", months[13], months[30])],
+        windows=[Window("primary", "later", date(2022, 1, 3)),
+                 Window("extended", "all", date(2021, 4, 1))],
+    )  # fmt: skip
+    t, _ = run_signals(s, _inputs(), "ctx", stress=x)
+    assert "chosen_after_results" not in t
+    r = t["results"].set_index(["window", "case"])["shares_average"]
+    assert (
+        t["adjustments"]["most_in_a_year"].max() <= 5 and r.loc[("extended", s.rules[0].id)] < 0.75
+    )
+    c = t["first_cuts"].set_index("case")
+    first = t["signal_log"].query("case == 'Risk-on/risk-off' and shares < 0.7")["day"]
+    inside = [d for d in first if date(2021, 1, 31) < d <= date(2022, 6, 30)]
+    assert c.loc["Risk-on/risk-off", "first_cut"] == f"{inside[0]:%Y-%m}"
+
+
 def test_later_prices_change_nothing_before() -> None:
     rng = np.random.default_rng(1)
     days = pd.bdate_range("2015-01-01", "2020-12-31")
