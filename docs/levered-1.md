@@ -132,7 +132,7 @@ Core: 72% MSCI World (net), 28% euro government bonds, no costs. Put back to the
 - **The headline prices cannot be had exactly.** Since 26 October 2020 Nasdaq-100 futures settle at 16:00 New York (23:00 in
   Athens, as a rule), the moment the share market closes; VIX futures likewise since about then, and the VIX itself closes
   later. A real order goes in minutes before, on an estimate, or minutes after, at another price. The "next open" and
-  "a day later" rows show what waiting longer costs; the truth lies between them and the headline.
+  "a day later" rows show what waiting longer costs; what a real order gets was not measured.
 - PK's quoted SVXY and SVIX figures could not be reproduced (own run on the notes: 7.7% and 6.3% a year); period and variant
   are not known.
 
