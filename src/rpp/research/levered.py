@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import ClassVar, Literal
+from typing import Any, ClassVar, Literal
 
 import numpy as np
 import pandas as pd
@@ -141,7 +141,7 @@ def vol_edge_target(
     premium = vix - realised_vol(spy, 10) * 100 > 0
     backwardation = vix > vix3m
     size = vix / 100
-    table: dict[str, tuple[object, object, object, object]] = {
+    table: dict[str, tuple[Any, Any, Any, Any]] = {
         # contango and premium, contango without, backwardation without, backwardation and premium
         "passive": (-0.2, -0.2, -0.2, -0.2),
         "evrp": (-0.2, 0.0, 0.0, -0.2),
