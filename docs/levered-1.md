@@ -51,8 +51,8 @@ QS RSI made 349 finished trades, 70% with a gain (before costs, unlevered). Vola
 | Strategy | Instrument | Key information document (KID) | Size today |
 |---|---|---|---|
 | 1, 2 | CME E-nano Nasdaq-100 (NNQ, $0.20 a point); Micro (MNQ, $2) | Yes, in English and Greek | about $5,550 and $55,500 a contract |
-| 3 | Cboe Mini VIX (VXM, $100 a point) | None found; IBKR Ireland's site offers the contract | about $1,600 to $1,700 a contract |
-| 3, stand-in | Eurex VSTOXX mini futures (EUR 100 a point) | Yes (Eurex, 1 December 2026) | about the same |
+| 3 | Cboe Mini VIX (VXM, $100 a point) | None found; IBKR Ireland's site offers the contract | about $1,600 a contract at a VIX of 15.55 (the future itself was not checked) |
+| 3, stand-in | Eurex VSTOXX mini futures (EUR 100 a point) | Yes (Eurex, 1 December 2026) | EUR 100 times the future's price (not checked) |
 | 3, long leg only | WisdomTree VIX 2.25x (XS2819843736) | Yes | an ordinary listed product |
 
 - IBKR rejects opening orders from EEA retail clients in a product without a KID. An English one is enough.
