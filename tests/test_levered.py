@@ -120,7 +120,8 @@ def test_volatility_edge_table(vix: float, vix3m: float, expected: tuple[float, 
 
 def test_vix_expiries() -> None:
     known = {(2018, 2): "2018-02-14", (2024, 6): "2024-06-18", (2019, 3): "2019-03-19",
-             (2020, 3): "2020-03-18", (2026, 12): "2026-12-16"}  # fmt: skip
+             (2020, 3): "2020-03-18", (2021, 5): "2021-05-19", (2022, 3): "2022-03-15",
+              (2026, 12): "2026-12-16"}  # fmt: skip
     assert {k: str(vix_expiry(*k).date()) for k in known} == known
 
 
@@ -204,3 +205,57 @@ def test_trades_leave_out_an_open_one() -> None:
     days = pd.bdate_range("2024-01-01", periods=5)
     t = trades(pd.Series([0, 1, 1, 0, 1], days), pd.Series([1.0, 2.0, 3.0, 4.0, 5.0], days))
     assert t["return"].tolist() == [1.0]
+
+
+def test_a_ruined_strategy_stays_ruined_in_the_mix() -> None:
+    days = pd.bdate_range("2024-01-02", periods=4)
+    price = pd.Series([100.0, 60.0, 60.0, 90.0], days)
+    r = run_futures(flat(days, 3.0), future=FREE, cash=flat(days, 0.0), fx=flat(days, 1.0),
+                    **one(price))  # fmt: skip
+    assert r.returns.tolist() == [-1.0, 0.0, 0.0]
+    still = pd.Series(0.0, r.returns.index)
+    mix = equal_weight(pd.DataFrame({"a": r.returns, "b": still, "c": still}))
+    assert mix.tolist() == pytest.approx([-1 / 3, 0.0, 0.0])
+    with pytest.raises(ValueError):
+        equal_weight(pd.DataFrame({"a": [0.1, np.nan]}, days[:2]))
+
+
+def test_whole_contracts_keep_their_number_through_a_roll() -> None:
+    days = pd.bdate_range("2024-01-02", periods=5)
+    near = np.array([1.0, 0.75, 0.5, 0.25, 0.0])
+    split = pd.DataFrame({"A": near, "B": 1 - near}, days)
+    prices = pd.DataFrame(10.0, days, ["A", "B"])
+    for number in (1, -1, 3):
+        r = run_futures(flat(days, number / 10), prices, split, FREE, flat(days, 0.0),
+                        flat(days, 1.0), capital=100.0, whole=True)  # fmt: skip
+        assert (r.exposure * 100 / 10).tolist() == pytest.approx([number] * 5)
+
+
+def test_missing_values_are_refused() -> None:
+    d = made_up()
+    broken = d["close"].copy()
+    broken.iloc[453] = np.nan
+    with pytest.raises(ValueError):
+        vol_ma_signal(broken)
+    with pytest.raises(ValueError):
+        vol_edge_target(d["vix"], d["vix3m"], broken)
+    days, one_day = d.index[:3], flat(d.index[:3], 1.0)
+    args = one(d["close"].iloc[:3])
+    with pytest.raises(ValueError):
+        run_futures(one_day, future=FREE, cash=flat(days[:2], 0.0), fx=one_day, **args)
+    with pytest.raises(ValueError):
+        run_futures(one_day, future=FREE, cash=0 * one_day, fx=one_day, lag=2,
+                    stop_ratio=one_day * np.nan, **args)  # fmt: skip
+    with pytest.raises(ValueError):
+        stop_exits(one_day, one_day * np.nan, one_day, one_day, threshold=0.05, leverage=3)
+
+
+def test_a_stopped_trade_ends_at_the_stop() -> None:
+    days = pd.bdate_range("2024-01-02", periods=3)
+    close = pd.Series([100.0, 92.0, 93.0], days)
+    low = pd.Series([99.0, 90.0, 92.0], days)
+    for how, count in (("fresh signal", 1), ("next bar", 1)):
+        held, exits = stop_exits(flat(days, 1.0), close.shift().bfill(), low, close,
+                                 threshold=0.05, leverage=3, reentry=how)  # type: ignore[arg-type]  # fmt: skip
+        t = trades(held, close, exits)
+        assert len(t) == count and t["return"].iloc[0] == pytest.approx(-0.05 / 3)

@@ -17,19 +17,34 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Literal
+from typing import ClassVar, Literal
 
 import numpy as np
 import pandas as pd
 from pandas.tseries.holiday import (
     AbstractHolidayCalendar,
     GoodFriday,
-    USFederalHolidayCalendar,
+    Holiday,
+    USLaborDay,
+    USMartinLutherKingJr,
+    USMemorialDay,
+    USPresidentsDay,
+    USThanksgivingDay,
+    nearest_workday,
+    sunday_to_monday,
 )
 from pandas.tseries.offsets import CustomBusinessDay
 
 TRADING_DAYS = 252
 Variant = Literal["passive", "evrp", "dual", "dynamic"]
+
+
+def _no_gaps(*series: pd.Series) -> None:
+    """A series may start late, but a missing day inside it would quietly mean "flat" for as long
+    as the longest average lasts."""
+    for x in series:
+        if x.loc[x.first_valid_index() :].isna().any() or x.isna().all():
+            raise ValueError(f"{x.name or 'series'}: empty, or a day without a value inside it")
 
 
 # ---- 1. volatility and moving average -------------------------------------------------------
@@ -52,6 +67,7 @@ def realised_vol(close: pd.Series, days: int) -> pd.Series:
 
 def vol_ma_signal(close: pd.Series, rule: VolMa | None = None) -> pd.Series:
     r = rule or VolMa()
+    _no_gaps(close)
     calm = realised_vol(close, r.vol_short) < realised_vol(close, r.vol_long)
     rising = close.rolling(r.sma_short).mean() > close.rolling(r.sma_long).mean()
     return (calm & rising).astype(float)
@@ -95,6 +111,7 @@ def qs_rsi_signal(
     high: pd.Series, low: pd.Series, close: pd.Series, rule: QsRsi | None = None
 ) -> pd.Series:
     r = rule or QsRsi()
+    _no_gaps(high, low, close)
     score = qs_rsi(high, low, close).to_numpy()
     allowed = np.ones(len(close), dtype=bool)
     if r.trend_filter:
@@ -120,6 +137,7 @@ def vol_edge_target(
 
     The paper's cells for equality (VIX equal to VIX3M) are not given: they count as contango.
     """
+    _no_gaps(vix, vix3m, spy)
     premium = vix - realised_vol(spy, 10) * 100 > 0
     backwardation = vix > vix3m
     size = vix / 100
@@ -144,13 +162,20 @@ def vol_edge_target(
 
 
 class _CboeCalendar(AbstractHolidayCalendar):  # type: ignore[misc]
-    """Close to the exchange's: federal holidays it trades on are left out."""
+    """Full-day holidays of the US share and VIX futures markets, without one-off closures."""
 
-    rules = [
-        r
-        for r in USFederalHolidayCalendar.rules
-        if r.name.split(" ")[0] not in ("Columbus", "Veterans")
-    ] + [GoodFriday]
+    rules: ClassVar[list[Holiday]] = [
+        Holiday("New Year", month=1, day=1, observance=sunday_to_monday),
+        USMartinLutherKingJr,
+        USPresidentsDay,
+        GoodFriday,
+        USMemorialDay,
+        Holiday("Juneteenth", month=6, day=19, start_date="2022-01-01", observance=nearest_workday),
+        Holiday("Independence Day", month=7, day=4, observance=nearest_workday),
+        USLaborDay,
+        USThanksgivingDay,
+        Holiday("Christmas", month=12, day=25, observance=nearest_workday),
+    ]
 
 
 CBOE_DAY = CustomBusinessDay(calendar=_CboeCalendar())
@@ -207,7 +232,22 @@ class Run:
 
     @property
     def returns(self) -> pd.Series:
-        return self.nav.pct_change(fill_method=None).dropna()
+        """Daily returns; nothing more is earned or lost after the account is wiped out."""
+        before = self.nav.shift().iloc[1:]
+        return (self.nav.iloc[1:] / before.where(before > 0) - 1).fillna(0.0)
+
+
+def _whole_contracts(wanted: np.ndarray) -> np.ndarray:
+    """The nearest whole number in all, shared by the contracts as closely as possible."""
+    total, sign = round(abs(wanted.sum())), np.sign(wanted.sum())
+    size = np.abs(wanted)
+    if total == 0:
+        return np.zeros_like(wanted)
+    share = size / size.sum() * total
+    out = np.floor(share + 1e-9)
+    missing = round(total - out.sum())
+    out[np.argsort(out - share, kind="stable")[:missing]] += 1
+    return np.asarray(out * sign)
 
 
 def run_futures(
@@ -235,15 +275,17 @@ def run_futures(
     """
     if lag < 1:
         raise ValueError("lag 0 would earn the day the signal was made from")
+    if stop_ratio is not None and lag != 1:
+        raise ValueError("stops are worked out for lag 1 only")
     days = target.index
     want = target.shift(lag - 1).fillna(0.0).to_numpy()
     p = prices.reindex(days)[split.columns].to_numpy(dtype=float)
     parts = split.reindex(days).to_numpy(dtype=float)
-    rate = cash.reindex(days).fillna(0.0).to_numpy()
+    rate = cash.reindex(days).to_numpy(dtype=float)
     euro = fx.reindex(days).to_numpy(dtype=float)
     stops = None if stop_ratio is None else stop_ratio.reindex(days).to_numpy(dtype=float)
-    if not np.isfinite(euro).all() or not np.isfinite(parts).all():
-        raise ValueError("a day without an exchange rate or a contract")
+    if not all(np.isfinite(x).all() for x in (euro, parts, rate)):
+        raise ValueError("a day without an exchange rate, an interest rate or a contract")
     nav = np.empty(len(days))
     exposure = np.zeros(len(days))
     held = np.zeros(p.shape[1])
@@ -283,7 +325,7 @@ def run_futures(
             raise ValueError(f"{days[i].date()}: no price for a contract to buy")
         new = np.divide(value, unit, out=np.zeros_like(value), where=value != 0)
         if whole:
-            new = np.round(new)
+            new = _whole_contracts(new)
         cost = charge(new - held, np.nan_to_num(p[i]), euro[i])
         costs += cost / account
         account -= cost
@@ -312,6 +354,8 @@ def stop_exits(
     close. A day that opens below the stop is left at the open.
     """
     s, o, lo, c = (x.to_numpy(dtype=float) for x in (signal, open_, low, close))
+    if not np.isfinite(np.column_stack([o, lo, c])[s > 0]).all():
+        raise ValueError("a day without an open, low or close while the signal is long")
     out, exits = np.zeros(len(s)), np.full(len(s), np.nan)
     entry, waiting = np.nan, False
     for i in range(len(s)):
@@ -332,20 +376,30 @@ def stop_exits(
 
 def equal_weight(returns: pd.DataFrame, reset: str = "QE") -> pd.Series:
     """Daily return of the strategies in equal parts, put back to equal at each period's end."""
+    if returns.isna().any().any():
+        raise ValueError("every strategy needs a return on every day")
     period = returns.index.to_period(reset.removesuffix("E"))
     paths = (1 + returns).groupby(period).cumprod()
     level = paths.mean(axis=1)
     return level / level.groupby(period).shift().fillna(1.0) - 1
 
 
-def trades(signal: pd.Series, close: pd.Series) -> pd.DataFrame:
-    """Each spell of a long signal: entry and exit at the closes of the days it changed."""
-    close = close.reindex(signal.index)
-    on = signal > 0
-    start = on & ~on.shift(fill_value=False)
-    end = ~on & on.shift(fill_value=False)
-    entered, left = close.index[start], close.index[end]
-    n = len(left)  # a trade still open at the end is left out
-    frame = pd.DataFrame({"entered": entered[:n], "left": left})
-    frame["return"] = close[left].to_numpy() / close[entered[:n]].to_numpy() - 1
-    return frame
+def trades(
+    signal: pd.Series, close: pd.Series, stop_ratio: pd.Series | None = None
+) -> pd.DataFrame:
+    """Finished long trades: entry and exit at the closes of the days the signal changed, or at the
+    stop (``stop_ratio`` of :func:`stop_exits`). A trade still open at the end is left out."""
+    c = close.reindex(signal.index).to_numpy(dtype=float)
+    on = signal.to_numpy() > 0
+    stop = np.full(len(on), np.nan)
+    if stop_ratio is not None:
+        stop = stop_ratio.reindex(signal.index).to_numpy(dtype=float)
+    rows, start = [], -1
+    for i in range(len(on)):
+        if start >= 0 and (np.isfinite(stop[i]) or not on[i]):
+            left = stop[i] * c[i - 1] if np.isfinite(stop[i]) else c[i]
+            rows.append((signal.index[start], signal.index[i], left / c[start] - 1))
+            start = -1
+        if start < 0 and on[i]:
+            start = i
+    return pd.DataFrame(rows, columns=["entered", "left", "return"])
