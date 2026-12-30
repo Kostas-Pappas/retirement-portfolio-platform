@@ -256,13 +256,16 @@ def worst(study: SignalStudy, a: Outcome, b: Outcome) -> dict[str, float]:
     return out
 
 
-def outcome(study: SignalStudy, judged: pd.DataFrame) -> str:
-    """Fixed before the results. ``judged`` holds one rule: a row per window and comparison."""
+def outcome(study: SignalStudy, judged: pd.DataFrame, matched: bool = True) -> str:
+    """Fixed before the results. ``judged`` holds one rule: a row per window and comparison.
+    Without a mix of the same volatility (``matched``) "protects better" is not judged."""
     windows = [w.id for w in study.windows]
     against = {v: g.set_index("window").loc[windows] for v, g in judged.groupby("versus")}
     both = [against[P0], against[AVERAGE]]
     if all(g["verdict"].iloc[0] == "pass" and bool((g["d_median_eur"] > 0).all()) for g in both):
         return CANDIDATE
+    if not matched:
+        return f"{STAYS}; protection not judged, no mix of the same volatility"
     level = against[LEVEL]
     low = f"d_worst_years_low_{study.bootstrap.block_months:.0f}"
     smaller = bool((level["d_max_drawdown"] >= study.fall_points).all())
@@ -353,11 +356,20 @@ def run_signals(
                                                                 freq="ME"))]))})  # fmt: skip
         say(f"{rule.id}: done")
     j = pd.DataFrame(judged)
-    found = [{"case": r.id, "outcome": outcome(study, j[j["case"] == r.id])} for r in study.rules]
+    v = pd.DataFrame(matched)
+    found = [
+        {
+            "case": r.id,
+            "outcome": outcome(
+                study, j[j["case"] == r.id], bool(v[v["case"] == r.id]["passed"].all())
+            ),
+        }
+        for r in study.rules
+    ]
     tables = {
         "results": pd.DataFrame(results), "judged": j, "adjustments": pd.DataFrame(counts),
         "signal_log": pd.concat(log, ignore_index=True), "taxed_funds": pd.DataFrame(taxed),
-        "same_volatility": pd.DataFrame(matched),
+        "same_volatility": v,
         "outcomes": pd.DataFrame(found), "trials": run.trials(),
     }  # fmt: skip
     return tables, dict(run.start)
@@ -424,6 +436,8 @@ def _markdown(
         out += ["", f"## {w.label}, from {starts[w.id]}", "",
                 table(part("results", True), cols), "", table(part("judged", True), diff), "",
                 "Adjustments, January included:", "", table(part("adjustments"), count), "",
+                "Steps are those the rule wants. Where a change waited for the limit, or a trend "
+                "cut is in force, the trade comes later or not at all.", "",
                 "If funds were taxed on gains:", "", table(part("taxed_funds"), tax), "",
                 "Sensitivities (shown only):", "",
                 table(part("results", False), cols), "",

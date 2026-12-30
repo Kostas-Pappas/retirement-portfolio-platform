@@ -158,6 +158,7 @@ def test_outcome_needs_both_comparisons_and_every_period() -> None:
     assert outcome(s, d) == "protects better"
     d.loc[level & (d["window"] != "long"), "d_worst_years_low_12"] = -1.0  # shown only
     assert outcome(s, d) == "protects better"
+    assert outcome(s, d, matched=False).startswith("P0 stays; protection not judged")
     e = d.copy()
     e.loc[level & (e["window"] == "long"), "d_worst_years_low_12"] = -0.01
     assert outcome(s, e) == "P0 stays"
