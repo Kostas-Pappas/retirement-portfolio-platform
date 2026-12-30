@@ -13,6 +13,7 @@ from test_backtest import DAYS, _history, _inputs, _run, _steps
 
 from rpp.backtest.report import Window
 from rpp.portfolio.definitions import Check, Portfolio, RebalanceRule
+from rpp.research.bootstrap import compare_worst_years, worst_years
 from rpp.research.signals import (
     AVERAGE,
     LEVEL,
@@ -24,6 +25,7 @@ from rpp.research.signals import (
     month_ends,
     outcome,
     run_signals,
+    waited,
     write_signals,
 )
 from rpp.storage.runs import RunStore
@@ -90,9 +92,11 @@ def test_basket_is_put_back_every_month() -> None:
 def test_limit_on_adjustments_and_january() -> None:
     days = [date(2020 + m // 12, m % 12 + 1, 1) for m in range(24)]
     flip = [0.72 if m % 2 else 0.52 for m in range(24)]  # wants a change every month
-    got = adjustments(pd.DataFrame({"day": days, "shares": flip}), 5)
+    wanted = pd.DataFrame({"day": days, "shares": flip})
+    got = adjustments(wanted, 5)
     assert [d.month for d in got["day"]] == [1, 2, 3, 4, 5] * 2
     assert got["number"].max() == 5
+    assert waited(wanted, got) == [date(y, m, 1) for y in (2020, 2021) for m in (6, 8, 10, 12)]
     still = adjustments(pd.DataFrame({"day": days, "shares": 0.72}), 5)
     assert still["day"].tolist() == [date(2020, 1, 1), date(2021, 1, 1)]
     # The sixth change waits: in June the share wanted in May is still held.
@@ -142,15 +146,37 @@ def test_plan_matches_the_universe_and_refuses_mistakes() -> None:
 
 
 def test_outcome_needs_both_comparisons_and_every_period() -> None:
-    good = {"verdict": "pass", "d_median_eur": 1.0, "d_max_drawdown": 0.1, "d_p5_eur_low": 1.0}
-    rows = [{"window": w, "versus": v, **good} for w in "abc" for v in (P0, AVERAGE, LEVEL)]
-    d = pd.DataFrame(rows)
-    names = ["a", "b", "c"]
-    assert outcome(d, names) == "candidate"
-    d.loc[(d["window"] == "c") & (d["versus"] == P0), "d_median_eur"] = -1.0
-    assert outcome(d, names) == "protects better"
-    d.loc[(d["window"] == "b") & (d["versus"] == LEVEL), "d_p5_eur_low"] = -1.0
-    assert outcome(d, names) == "P0 stays"
+    s = load_signals(PLAN)
+    good = {"verdict": "pass", "d_median_eur": 1.0, "d_max_drawdown": 0.04,
+            "d_worst_years_low_12": 0.01}  # fmt: skip
+    names = ["primary", "extended", "long"]
+    d = pd.DataFrame([{"window": w, "versus": v, **good} for w in names
+                      for v in (P0, AVERAGE, LEVEL)])  # fmt: skip
+    level = d["versus"] == LEVEL
+    assert outcome(s, d) == "candidate"
+    d.loc[(d["window"] == "long") & (d["versus"] == P0), "d_median_eur"] = -1.0
+    assert outcome(s, d) == "protects better"
+    d.loc[level & (d["window"] != "long"), "d_worst_years_low_12"] = -1.0  # shown only
+    assert outcome(s, d) == "protects better"
+    e = d.copy()
+    e.loc[level & (e["window"] == "long"), "d_worst_years_low_12"] = -0.01
+    assert outcome(s, e) == "P0 stays"
+    d.loc[level & (d["window"] == "primary"), "d_max_drawdown"] = 0.029
+    assert outcome(s, d) == "P0 stays"
+
+
+def test_worst_years_by_hand() -> None:
+    r = np.zeros(32)
+    r[20] = np.log(0.8)  # 21 windows of 12 months; 12 of them hold the fall
+    assert worst_years(r, 0.05) == pytest.approx(-0.2)  # the worst two
+    assert worst_years(r, 1.0) == pytest.approx(-0.2 * 12 / 21)
+    months = pd.period_range("2020-01", periods=32, freq="M")
+    a, b = pd.Series(np.expm1(r), months), pd.Series(0.0, months)
+    kw = {"share": 0.05, "draws": 200, "block": 12.0, "level": 0.9, "seed": 1}
+    got = compare_worst_years(a, b, **kw)  # type: ignore[arg-type]
+    assert got.point == pytest.approx(-0.2) and got.low < got.high <= 0
+    same = compare_worst_years(a, a, **kw)  # type: ignore[arg-type]
+    assert (same.low, same.high) == (0, 0)
 
 
 def test_small_study(writer: tuple[RunStore, object]) -> None:
@@ -158,6 +184,7 @@ def test_small_study(writer: tuple[RunStore, object]) -> None:
     s = replace(
         s, control={"A": 0.72, "C": 0.28}, shares=["A"], cash_block="B",
         bootstrap=replace(s.bootstrap, draws=200), sensitivities=s.sensitivities[4:6],
+        worst_window="extended",
         windows=[Window("primary", "later", date(2022, 1, 3)),
                  Window("extended", "all", date(2021, 4, 1))],
     )  # fmt: skip
@@ -171,6 +198,10 @@ def test_small_study(writer: tuple[RunStore, object]) -> None:
             assert average["shares_average"] == pytest.approx(on["shares_average"])
     assert t["adjustments"]["most_in_a_year"].max() <= 5
     assert set(t["outcomes"]["case"]) == {x.id for x in s.rules}
+    assert (t["same_volatility"]["gap"].abs() < 0.01).all()
+    assert (t["adjustments"].query("case == 'Trend'")[["steps_at_start", "steps_bought"]] == 0).all(
+        axis=None
+    )
     assert t["trials"]["trial"].is_unique
     store, _ = writer
     with store.begin("study") as run:

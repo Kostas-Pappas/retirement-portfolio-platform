@@ -26,6 +26,7 @@ from scipy.optimize import brentq
 from rpp.backtest.report import Inputs, Window, table
 from rpp.config.models import TaxScenarioId
 from rpp.portfolio.definitions import Check, Portfolio, RebalanceRule
+from rpp.research.bootstrap import compare_worst_years
 from rpp.research.study import (
     CRISES,
     KEEP,
@@ -40,7 +41,9 @@ from rpp.storage.runs import StagedRun
 from rpp.universe.etf.build import BlockHistory
 
 P0 = "P0"
+P0_JANUARY = "P0, put back each January"
 AVERAGE, LEVEL = "fixed mix, same average weights", "fixed mix, same volatility"
+VOL_GAP = 0.002  # largest difference in volatility for a mix of the "same" one
 CANDIDATE, PROTECTS, STAYS = "candidate", "protects better", "P0 stays"
 TINY = 1e-9
 
@@ -82,6 +85,9 @@ class SignalStudy:
     horizon_years: int
     bootstrap: Bootstrap
     windows: Sequence[Window]  # the first decides, the others must not contradict it
+    worst_share: float  # part of the 12-month returns that counts as the worst
+    fall_points: float  # "protects better": smaller worst fall, at least
+    worst_window: str  # "protects better": the period whose worst years count
     rules: Sequence[Rule]
     sensitivities: Sequence[Rule]
 
@@ -91,6 +97,8 @@ class SignalStudy:
             raise ValueError("rule ids must differ")
         if not set(self.shares) < set(self.control) or self.cash_block in self.control:
             raise ValueError("shares must be part of the control, the cash block must not")
+        if self.worst_window not in {w.id for w in self.windows}:
+            raise ValueError(f"unknown period {self.worst_window!r}")
         for r in (*self.rules, *self.sensitivities):
             if r.cut >= self.base or self.base + len(r.falls) * r.step >= 1:
                 raise ValueError(f"{r.id}: shares would leave the range 0 to 100%")
@@ -128,6 +136,9 @@ def load_signals(path: Path) -> SignalStudy:
         rule=RebalanceRule(Check(raw["check"])), min_trade_eur=float(raw["min_trade_eur"]),
         hurdle_eur=float(raw["hurdle_eur"]), horizon_years=int(raw["horizon_years"]),
         bootstrap=read_bootstrap(raw["bootstrap"]), windows=read_windows(raw["windows"]),
+        worst_share=float(raw["protects"]["worst_share"]),
+        fall_points=float(raw["protects"]["fall_points"]),
+        worst_window=str(raw["protects"]["worst_window"]),
         rules=read("rules"), sensitivities=read("sensitivities"),
     )  # fmt: skip
 
@@ -188,6 +199,14 @@ def adjustments(wanted: pd.DataFrame, most: int) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def waited(wanted: pd.DataFrame, plan: pd.DataFrame) -> list[date]:
+    """Months in which the wanted share was not held, because the limit was used up."""
+    held = pd.merge_asof(wanted.assign(at=pd.to_datetime(wanted["day"])),
+                         plan.assign(at=pd.to_datetime(plan["day"]))[["at", "shares"]],
+                         on="at", suffixes=("", "_held"))  # fmt: skip
+    return list(held["day"][(held["shares"] - held["shares_held"]).abs() > TINY])
+
+
 # ---- the study ------------------------------------------------------------------------------
 def _held(study: SignalStudy, run: Runner, o: Outcome) -> dict[str, float]:
     """Average weights over the period."""
@@ -225,14 +244,29 @@ def same_volatility(
     return float(brentq(lambda s: vol(study.book(s)) - aim, lo, hi, xtol=1e-6))
 
 
-def outcome(judged: pd.DataFrame, windows: Sequence[str]) -> str:
+def worst(study: SignalStudy, a: Outcome, b: Outcome) -> dict[str, float]:
+    """Difference in the average of the worst 12-month real returns, for every block length."""
+    k = study.bootstrap
+    out: dict[str, float] = {}
+    for n in (k.block_months, *k.other_blocks):
+        i = compare_worst_years(a.real_months, b.real_months, share=study.worst_share,
+                                draws=k.draws, block=n, level=k.level, seed=k.seed)  # fmt: skip
+        out |= {"d_worst_years": i.point, f"d_worst_years_low_{n:.0f}": i.low,
+                f"d_worst_years_high_{n:.0f}": i.high}  # fmt: skip
+    return out
+
+
+def outcome(study: SignalStudy, judged: pd.DataFrame) -> str:
     """Fixed before the results. ``judged`` holds one rule: a row per window and comparison."""
-    against = {v: g.set_index("window").loc[list(windows)] for v, g in judged.groupby("versus")}
+    windows = [w.id for w in study.windows]
+    against = {v: g.set_index("window").loc[windows] for v, g in judged.groupby("versus")}
     both = [against[P0], against[AVERAGE]]
     if all(g["verdict"].iloc[0] == "pass" and bool((g["d_median_eur"] > 0).all()) for g in both):
         return CANDIDATE
     level = against[LEVEL]
-    if bool(((level["d_max_drawdown"] > 0) & (level["d_p5_eur_low"] > 0)).all()):
+    low = f"d_worst_years_low_{study.bootstrap.block_months:.0f}"
+    smaller = bool((level["d_max_drawdown"] >= study.fall_points).all())
+    if smaller and level.loc[study.worst_window, low] > 0:
         return PROTECTS
     return STAYS
 
@@ -249,14 +283,19 @@ def run_signals(
     results = [{"window": w, "case": P0, "judged": True,
                 "shares_average": study.base, **{k: control[w].row[k] for k in KEEP}}
                for w in names]  # fmt: skip
+    for w in names:
+        o = run.run("control", w, _fixed(study, P0_JANUARY, study.control))
+        results.append({"window": w, "case": P0_JANUARY, "judged": True,
+                        "shares_average": study.base, **{k: o.row[k] for k in KEEP}})  # fmt: skip
     judged: list[dict[str, Any]] = []
-    log, counts, taxed = [], [], []
+    log, counts, taxed, matched = [], [], [], []
     denied = TaxScenarioId.UCITS_DENIED
 
     for main, rule in [(True, r) for r in study.rules] + [(False, r) for r in study.sensitivities]:
         wanted = decisions(levels, rule, study.base)
         wanted = wanted[wanted["day"] <= max(run.end.values())]
         plan = adjustments(wanted, rule.max_adjustments)
+        blocked = waited(wanted, plan)
         log.append(plan.merge(wanted.drop(columns="shares"), on="day").assign(case=rule.id))
         schedule = {r.day: study.book(r.shares, rule.refuge) for r in plan.itertuples()}
         start = Portfolio(rule.id, rule.id, {"etf": {b: 1 / len(study.blocks) for b in
@@ -274,6 +313,10 @@ def run_signals(
                 level = run.run("fixed mix", w, _fixed(study, f"{rule.id}: {LEVEL}", part))
                 books[f"{rule.id}: {LEVEL}"] = (level, part)
                 versus[LEVEL] = level
+                gap = level.row["vol_monthly"] - on.row["vol_monthly"]
+                matched.append({"window": w, "case": rule.id, "shares": sum(part[b] for b in
+                                study.shares), "rule": on.row["vol_monthly"], "gap": gap,
+                                "passed": abs(gap) <= VOL_GAP})  # fmt: skip
                 a, b = (run.run("taxed funds", w, p, denied, method=m, schedule=s)
                         for p, m, s in ((start, text, schedule), (p0, "", None)))  # fmt: skip
                 taxed.append({"window": w, "case": rule.id, "cagr": a.row["cagr"],
@@ -285,14 +328,23 @@ def run_signals(
                                 **{k: o.row[k] for k in KEEP}})  # fmt: skip
             for name, o in versus.items():
                 judged.append({"window": w, "case": rule.id, "versus": name, "judged": main,
-                               **judge(study, cap, on, o)})  # fmt: skip
+                               **judge(study, cap, on, o), **worst(study, on, o)})  # fmt: skip
             days = pd.Series([d.year for d in on.result.rebalances], dtype=int)
             per_year = days.value_counts()
             inside = plan[(plan["day"] > run.start[w]) & (plan["day"] <= run.end[w])]
+            steps = wanted.set_index("day")["steps"]
+            early, later = steps[steps.index <= run.start[w]], steps[steps.index > run.start[w]]
+            moves = later.diff().fillna(later.iloc[0] - early.iloc[-1])
+            late = [d for d in blocked if run.start[w] < d <= run.end[w]]
             years = (run.end[w] - run.start[w]).days / 365.25
             counts.append({"window": w, "case": rule.id, "adjustments": len(days),
                            "per_year": len(days) / years,
                            "most_in_a_year": int(per_year.max()) if len(per_year) else 0,
+                           "steps_at_start": int(early.iloc[-1]),
+                           "steps_bought": int(moves.clip(lower=0).sum()),
+                           "steps_sold": int(-moves.clip(upper=0).sum()),
+                           "months_waited": len(late),
+                           "waited": " ".join(f"{d:%Y-%m}" for d in late),
                            "signal_changes": int(inside["changed"].sum()),
                            "months_off_base": float(np.mean([
                                abs(sum(t[b] for b in study.shares) - study.base) > TINY
@@ -301,10 +353,11 @@ def run_signals(
                                                                 freq="ME"))]))})  # fmt: skip
         say(f"{rule.id}: done")
     j = pd.DataFrame(judged)
-    found = [{"case": r.id, "outcome": outcome(j[j["case"] == r.id], names)} for r in study.rules]
+    found = [{"case": r.id, "outcome": outcome(study, j[j["case"] == r.id])} for r in study.rules]
     tables = {
         "results": pd.DataFrame(results), "judged": j, "adjustments": pd.DataFrame(counts),
         "signal_log": pd.concat(log, ignore_index=True), "taxed_funds": pd.DataFrame(taxed),
+        "same_volatility": pd.DataFrame(matched),
         "outcomes": pd.DataFrame(found), "trials": run.trials(),
     }  # fmt: skip
     return tables, dict(run.start)
@@ -334,10 +387,12 @@ def _markdown(
         "case": "", "versus": "", "d_growth": ".2%", "d_volatility": ".2%",
         "d_max_drawdown": ".1%", "d_median_eur": ",.0f", "d_median_eur_low": ",.0f",
         "d_median_eur_high": ",.0f", "d_p5_eur": ",.0f", "d_p5_eur_low": ",.0f",
-        "d_p5_eur_high": ",.0f", "better_10y_starts": ".0%", "verdict": "",
+        "d_p5_eur_high": ",.0f", "d_worst_years": ".1%", "d_worst_years_low_12": ".1%",
+        "d_worst_years_high_12": ".1%", "better_10y_starts": ".0%", "verdict": "",
     }  # fmt: skip
     count = {"case": "", "adjustments": "", "per_year": ".1f", "most_in_a_year": "",
-             "signal_changes": "", "months_off_base": ".0%"}  # fmt: skip
+             "steps_at_start": "", "steps_bought": "", "steps_sold": "", "months_waited": "",
+             "waited": "", "signal_changes": "", "months_off_base": ".0%"}  # fmt: skip
     tax = {"case": "", "cagr": ".2%", "p0_cagr": ".2%", "after_sale_eur": ",.0f",
            "p0_after_sale_eur": ",.0f"}  # fmt: skip
     out = [
@@ -350,8 +405,15 @@ def _markdown(
         f"one compared with, with a {study.bootstrap.level:.0%} interval.",
         "- A fixed mix with the rule's average weights or volatility is known only afterwards. It "
         "makes the comparison fair and is not a strategy.",
+        "- Worst years: average of the worst 12-month real returns, against the one compared with. "
+        "Other block lengths are in `tables/judged.csv`.",
+        "- From 2015 there was no long fall: a fail there means \"not shown\", not \"disproved\".",
         "", "## Outcome under the rules fixed beforehand", "",
-        table(t["outcomes"], {"case": "", "outcome": ""}),
+        table(t["outcomes"], {"case": "", "outcome": ""}), "",
+        "Four rules with two labels each are judged, so one label by luck is possible.", "",
+        f"Mixes of the same volatility: {int((~t['same_volatility']['passed']).sum())} of "
+        f"{len(t['same_volatility'])} are more than {VOL_GAP:.1%} away from their rule"
+        " (`tables/same_volatility.csv`).",
     ]  # fmt: skip
     for w in study.windows:
 

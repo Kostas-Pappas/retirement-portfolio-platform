@@ -324,6 +324,7 @@ def _study(args: argparse.Namespace) -> int:
     elif signals:
         tables, starts = run_signals(signals, x, context, say)
         trials = len(tables["trials"])
+        ok = bool(tables["same_volatility"]["passed"].all())
 
         def write(run: StagedRun, src: str) -> str:
             return write_signals(signals, tables, starts, run, src)

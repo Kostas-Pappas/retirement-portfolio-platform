@@ -93,3 +93,29 @@ def compare(
     sample = stats(x[block_indices(len(x), draws, block, seed)])
     got = [_interval(float(point[i]), sample[:, i], level) for i in range(4)]
     return Paired(*got)
+
+
+def worst_years(log_returns: Floats, share: float) -> Floats:
+    """Average of the worst ``share`` of all 12-month returns, along the last axis of monthly log
+    returns."""
+    total = np.cumsum(log_returns, axis=-1)
+    start = np.concatenate([np.zeros((*total.shape[:-1], 1)), total[..., :-12]], axis=-1)
+    years = np.expm1(total[..., 11:] - start)
+    k = max(int(np.ceil(share * years.shape[-1] - 1e-9)), 1)
+    out: Floats = np.partition(years, k - 1, axis=-1)[..., :k].mean(axis=-1)
+    return out
+
+
+def compare_worst_years(
+    candidate: pd.Series, control: pd.Series, *, share: float, draws: int, block: float,
+    level: float, seed: int,
+) -> Interval:  # fmt: skip
+    """Candidate minus control in :func:`worst_years`, on the same paired blocks as
+    :func:`compare`."""
+    if not candidate.index.equals(control.index) or len(candidate) < 12:
+        raise ValueError("candidate and control must cover the same months, at least 12")
+    x = np.log1p(np.stack([candidate.to_numpy(float), control.to_numpy(float)]))
+    at = block_indices(x.shape[1], draws, block, seed)
+    point = worst_years(x, share)
+    sample = worst_years(x[:, at], share)
+    return _interval(float(point[0] - point[1]), sample[0] - sample[1], level)
