@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import zipfile
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -13,21 +14,28 @@ from test_backtest import DAYS, _history, _inputs, _run, _steps
 
 from rpp.backtest.report import Window
 from rpp.portfolio.definitions import Check, Portfolio, RebalanceRule
+from rpp.research import signals as module
 from rpp.research.bootstrap import compare_worst_years, worst_years
 from rpp.research.signals import (
     AVERAGE,
     LEVEL,
     P0,
     Rule,
+    SignalStudy,
     adjustments,
     decisions,
+    first_cuts,
+    held_average,
+    in_stress,
     load_signals,
     month_ends,
     outcome,
+    read_stress,
     run_signals,
     waited,
     write_signals,
 )
+from rpp.research.study import Runner
 from rpp.storage.runs import RunStore
 from rpp.universe.etf.registry import load_blocks
 
@@ -66,6 +74,65 @@ def test_dip_by_hand_and_confirmed() -> None:
     assert late["day"].iloc[1] == date(2020, 4, 1) and late["steps"].iloc[1] == 1
 
 
+def test_stress_by_hand() -> None:
+    lv = _levels(100, 110, 90, 95, 120, 121)
+    x = pd.DataFrame({"a": [1.0, 2, 3, 2, 3, 1], "b": [5.0, 4, 6, 7, 1, 1]}, lv.index)
+    both = Rule("s", cut=0.2, stress_months=2, stress=("a", "b"))
+    # a rises in February, March and May; b in March and April: both only in March.
+    got = decisions(lv, both, 0.72, x)
+    assert got["day"].iloc[0] == date(2020, 3, 1)
+    assert got["shares"].tolist() == pytest.approx([0.72, 0.52, 0.72, 0.72, 0.72])
+    one = replace(both, stress=("a",), stress_months=2)
+    assert (decisions(lv, one, 0.72, x)["shares"] < 0.6).tolist() == [
+        True,
+        True,
+        False,
+        True,
+        False,
+    ]
+    # With the trend as well: in February shares are above their average, in May too.
+    joint = replace(one, trend_months=2)
+    assert (decisions(lv, joint, 0.72, x)["shares"] < 0.6).tolist() == [False, True] + [False] * 3
+    # Figures after a month change nothing before it, and months without figures are left out.
+    y = x.copy()
+    y.iloc[4:] = 99.0
+    pd.testing.assert_frame_equal(decisions(lv, both, 0.72, y).iloc[:3], got.iloc[:3])
+    assert len(decisions(lv, both, 0.72, x.iloc[:4])) == 3
+    gap = x.copy()
+    gap.iloc[1] = np.nan  # the average starts anew after a month without a figure
+    assert decisions(lv, both, 0.72, gap)["day"].iloc[0] == date(2020, 5, 1)
+    with pytest.raises(ValueError, match="no stress"):
+        decisions(lv, both, 0.72)
+    with pytest.raises(ValueError, match="months and series"):
+        Rule("s", cut=0.2, stress_months=2)
+
+
+def test_stress_plan_and_small_study() -> None:
+    s = load_signals(REPO / "config/research/core-3-stress.yaml")
+    assert [r.id for r in s.rules] == ["Risk-on/risk-off", "Trend and stress together"]
+    assert s.held_average and len(s.episodes) == 7
+    months = pd.period_range("2019-12", "2025-12", freq="M")
+    rng = np.random.default_rng(2)
+    x = pd.DataFrame(rng.normal(size=(len(months), 4)).cumsum(axis=0), months, columns=[*s.stress])
+    s = replace(
+        s, control={"A": 0.72, "C": 0.28}, shares=["A"], cash_block="B",
+        bootstrap=replace(s.bootstrap, draws=100), sensitivities=s.sensitivities[:1],
+        worst_window="extended", episodes=[("x", months[13], months[30])],
+        windows=[Window("primary", "later", date(2022, 1, 3)),
+                 Window("extended", "all", date(2021, 4, 1))],
+    )  # fmt: skip
+    t, _ = run_signals(s, _inputs(), "ctx", stress=x)
+    assert "chosen_after_results" not in t
+    r = t["results"].set_index(["window", "case"])["shares_average"]
+    assert (
+        t["adjustments"]["most_in_a_year"].max() <= 5 and r.loc[("extended", s.rules[0].id)] < 0.75
+    )
+    c = t["first_cuts"].set_index("case")
+    first = t["signal_log"].query("case == 'Risk-on/risk-off' and shares < 0.7")["day"]
+    inside = [d for d in first if date(2021, 1, 31) < d <= date(2022, 6, 30)]
+    assert c.loc["Risk-on/risk-off", "first_cut"] == f"{inside[0]:%Y-%m}"
+
+
 def test_later_prices_change_nothing_before() -> None:
     rng = np.random.default_rng(1)
     days = pd.bdate_range("2015-01-01", "2020-12-31")
@@ -87,6 +154,9 @@ def test_basket_is_put_back_every_month() -> None:
     hist = {"A": _history("A", a), "B": _history("B", b)}
     got = month_ends(hist, {"A": 0.36, "B": 0.36})
     assert got.tolist() == pytest.approx([1.0, 1.5, 1.125])
+    # Three quarters in A, also when the weights do not add up to one.
+    got = month_ends(hist, {"A": 0.54, "B": 0.18})
+    assert got.tolist() == pytest.approx([1.0, 1.75, 1.75 * 0.625])
 
 
 def test_limit_on_adjustments_and_january() -> None:
@@ -211,3 +281,79 @@ def test_small_study(writer: tuple[RunStore, object]) -> None:
         md = write_signals(s, t, starts, run, "synthetic")
         folder = run.publish({})
     assert (folder / "tables/signal_log.csv").is_file() and "Outcome under the rules" in md
+
+
+def _small(**changes: object) -> SignalStudy:
+    s = load_signals(REPO / "config/research/core-3-stress.yaml")
+    return replace(
+        s, control={"A": 0.72, "C": 0.28}, shares=["A"], cash_block="B",
+        bootstrap=replace(s.bootstrap, draws=50), sensitivities=[], worst_window="primary",
+        rules=[Rule("Trend", trend_months=3, cut=0.2)], episodes=[],
+        windows=[Window("primary", "later", date(2022, 1, 3))], **changes,
+    )  # type: ignore[arg-type] # fmt: skip
+
+
+def test_mix_holds_the_average_weights() -> None:
+    s = _small()
+    run = Runner(s.blocks, s.windows, _inputs(), "ctx")
+    want = {"A": 0.6, "C": 0.4}
+    o = held_average(s, run, "primary", "x", want)
+    assert module._held(s, run, o) == pytest.approx(want, abs=1e-4)
+    plain = run.run("fixed mix", "primary", module._fixed(s, "plain", want))
+    assert abs(module._held(s, run, plain)["A"] - 0.6) > 1e-3  # so the search was needed
+
+
+def test_volatility_match_is_checked_and_switch_of_the_mix(monkeypatch: pytest.MonkeyPatch) -> None:
+    t, _ = run_signals(_small(), _inputs(), "ctx")
+    assert t["same_volatility"]["passed"].all() and "chosen_after_results" not in t
+    before, _ = run_signals(_small(held_average=False), _inputs(), "ctx")
+    a, b = (x["results"].set_index("case").loc[f"Trend: {AVERAGE}", "cagr"] for x in (t, before))
+    assert "chosen_after_results" in before and a != b
+    monkeypatch.setattr(module, "VOL_GAP", -1.0)
+    t, _ = run_signals(_small(), _inputs(), "ctx")
+    assert not t["same_volatility"]["passed"].any()
+    assert "protection not judged" in t["outcomes"]["outcome"].iloc[0]
+
+
+def test_judged_rule_needs_a_signal_at_the_start() -> None:
+    months = pd.period_range("2022-06", "2025-12", freq="M")
+    x = pd.DataFrame({"a": np.arange(len(months), dtype=float)}, months)
+    rule = Rule("s", cut=0.2, stress_months=2, stress=("a",))
+    s = replace(_small(stress={"a": "A Index"}), rules=[rule])
+    with pytest.raises(ValueError, match="no signal at the start"):
+        run_signals(s, _inputs(), "ctx", stress=x)
+    s = replace(s, rules=[Rule("Trend", trend_months=3, cut=0.2)], sensitivities=[rule])
+    t, _ = run_signals(s, _inputs(), "ctx", stress=x)
+    assert set(t["adjustments"]["case"]) == {"Trend"}
+
+
+def test_stress_takes_month_ends_and_starts_anew_after_a_gap(tmp_path: Path) -> None:
+    rows = "ID,DATE,VALUE\nX,2020-01-31,1\nX,2020-01-15,9\nX,2020-02-27,2\nY,2020-01-31,5\n"
+    with zipfile.ZipFile(tmp_path / "d.zip", "w") as z:
+        z.writestr("1_stress.csv", rows)
+    got = read_stress(tmp_path / "d.zip", {"x": "X", "y": "Y"})
+    assert got["x"].tolist() == [1, 2] and got["y"].iloc[0] == 5 and np.isnan(got["y"].iloc[1])
+    x = pd.DataFrame(
+        {"a": [1.0, 2, np.nan, 3, 4, 3]}, pd.period_range("2020-01", periods=6, freq="M")
+    )
+    rule = Rule("s", cut=0.2, stress_months=2, stress=("a",))
+    alarm = in_stress(x, rule)
+    assert alarm.tolist() == [True, False] and str(alarm.index[0]) == "2020-05"
+
+
+def test_first_cut_of_each_fall() -> None:
+    lv = _levels(100, 90, 120, 108, 96, 84, 90)
+    fall = [("f", pd.Period("2020-03", "M"), pd.Period("2020-07", "M"))]
+    s = replace(_small(), episodes=fall)
+
+    def log(*cuts: tuple[int, float]) -> pd.DataFrame:
+        return pd.DataFrame([{"case": "r", "day": date(2020, m, 1), "shares": w} for m, w in cuts])
+
+    # The trade of 1 May has seen April: 10% below March. The cut of March itself is an older one.
+    r = first_cuts(s, lv, log((1, 0.72), (5, 0.52), (6, 0.52))).iloc[0]
+    assert (r["first_cut"], r["cut_already"]) == ("2020-05", False)
+    assert r["down_at_cut"] == pytest.approx(-0.1) and r["deepest"] == pytest.approx(-0.3)
+    r = first_cuts(s, lv, log((3, 0.52), (4, 0.72), (6, 0.52))).iloc[0]
+    assert (r["first_cut"], r["cut_already"]) == ("", True) and np.isnan(r["down_at_cut"])
+    r = first_cuts(s, lv, log((1, 0.72), (8, 0.52))).iloc[0]
+    assert r["first_cut"] == ""

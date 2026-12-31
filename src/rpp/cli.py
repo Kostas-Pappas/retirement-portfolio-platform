@@ -89,6 +89,13 @@ def main(argv: list[str] | None = None) -> int:
         help="study file (default: config/research/step-5.7a.yaml of this repository)",
     )
     p.add_argument("--config", type=Path, default=REPO_ROOT / "config", help="as for backtest")
+    p.add_argument("--signals", type=Path, help="rpp-core-signals.zip, for a study with stress")
+    p = sub.add_parser("long-history", help="the core signals on market history before 2001")
+    p.add_argument("bloomberg", type=Path, help="rpp-core-signals.zip")
+    p.add_argument("macro", type=Path, help="JSTdatasetR6.dta of macrohistory.net")
+    p.add_argument("out", type=Path, help="new or empty output folder")
+    long_plan = REPO_ROOT / "config" / "research" / "core-2-long-history.yaml"
+    p.add_argument("--study", type=Path, default=long_plan)
     args = parser.parse_args(argv)
 
     if args.cmd == "init":
@@ -178,6 +185,34 @@ def main(argv: list[str] | None = None) -> int:
         return _backtest(args)
     elif args.cmd == "study":
         return _study(args)
+    elif args.cmd == "long-history":
+        return _long_history(args)
+    return 0
+
+
+def _long_history(args: argparse.Namespace) -> int:
+    import pandas as pd
+
+    from rpp.research.long_history import load_long, markdown, read_zip, run_long
+    from rpp.storage.hashing import sha256_file
+
+    if args.out.exists() and any(args.out.iterdir()):
+        print(f"{args.out} is not empty", file=sys.stderr)
+        return 2
+    study = load_long(args.study)
+    macro = pd.read_stata(args.macro)
+    tables = run_long(study, read_zip(args.bloomberg), macro)
+    rules = args.study.parent / "core-1-signals.yaml"
+    source = ", ".join(
+        f"{f.name} SHA-256 {sha256_file(f)}"
+        for f in (args.study, rules, args.bloomberg, args.macro)
+    )
+    args.out.mkdir(parents=True, exist_ok=True)
+    for name, d in tables.items():
+        d.to_csv(args.out / f"{name}.csv", index=False)
+    text = markdown(study, tables, source)
+    (args.out / "study_report.md").write_text(text, encoding="utf-8")
+    print(text)
     return 0
 
 
@@ -275,7 +310,7 @@ def _study(args: argparse.Namespace) -> int:
     from rpp.research.crises import load_crises, run_crises, write_crises
     from rpp.research.methods import load_methods, run_methods, write_methods
     from rpp.research.overlays import load_overlays, run_overlays, write_overlays
-    from rpp.research.signals import load_signals, run_signals, write_signals
+    from rpp.research.signals import load_signals, read_stress, run_signals, write_signals
     from rpp.research.simulation import load_simulation, run_simulation, write_simulation
     from rpp.research.sleeves import load_sleeves, run_sleeves, write_sleeves
     from rpp.research.study import load_study, run_study, study_kind, write_study
@@ -322,12 +357,20 @@ def _study(args: argparse.Namespace) -> int:
         def write(run: StagedRun, src: str) -> str:
             return write_overlays(overlays, tables, starts, run, src)
     elif signals:
-        tables, starts = run_signals(signals, x, context, say)
+        stress = None
+        if signals.stress:
+            if args.signals is None:
+                print("this study needs --signals rpp-core-signals.zip", file=sys.stderr)
+                return 2
+            stress = read_stress(args.signals, signals.stress)
+            context += f"|{sha256_file(args.signals)}"
+        tables, starts = run_signals(signals, x, context, say, stress)
         trials = len(tables["trials"])
         ok = bool(tables["same_volatility"]["passed"].all())
 
         def write(run: StagedRun, src: str) -> str:
-            return write_signals(signals, tables, starts, run, src)
+            extra = f", stress series {sha256_file(args.signals)}" if args.signals else ""
+            return write_signals(signals, tables, starts, run, src + extra)
     elif sleeves:
         files["stocks"] = args.config / "universe" / "stocks.yaml"
         rules, stock_data = load_stock_rules(files["stocks"]), load_stock_tables(ws)
