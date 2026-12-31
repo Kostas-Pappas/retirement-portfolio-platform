@@ -20,6 +20,7 @@ class Check(StrEnum):
     QUARTERLY = "quarterly"
     MONTHLY = "monthly"
     DAILY = "daily"
+    SCHEDULE = "schedule"  # trade when new target weights become known, and only then
 
 
 MONTHS = {Check.ANNUAL: 12, Check.SEMIANNUAL: 6, Check.QUARTERLY: 3, Check.MONTHLY: 1}
@@ -44,6 +45,8 @@ class RebalanceRule:
                 raise ValueError(f"rebalancing threshold {t} is not between 0 and 1")
         if self.check is Check.DAILY and self.threshold_abs is None and self.threshold_rel is None:
             raise ValueError("a daily check needs a threshold")
+        if self.check is Check.SCHEDULE and (self.threshold_abs or self.threshold_rel):
+            raise ValueError("a schedule check takes no threshold")
         if not 0 <= self.offset_months < MONTHS.get(self.check, 1):
             raise ValueError(f"offset of {self.offset_months} months for a {self.check} check")
 

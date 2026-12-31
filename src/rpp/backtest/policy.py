@@ -46,13 +46,16 @@ class TargetWeights:
         schedule: Mapping[date, Mapping[str, float]] | None = None,
     ) -> None:
         """``schedule``: new targets by the first day they are known. They are taken over at the
-        next rebalance, never in between; ``targets`` then only names the instruments."""
+        next rebalance, never in between; ``targets`` then only names the instruments. With
+        ``Check.SCHEDULE`` each new entry is itself the reason to rebalance."""
         foreign = [s for s in targets if instruments[s].currency != "EUR"]
         if foreign:
             raise ValueError(f"only EUR instruments are supported, got {foreign}")
         for t in (targets, *(schedule or {}).values()):
             if abs(sum(t.values()) - 1.0) > 1e-9 or set(t) != set(targets):
                 raise ValueError("target weights must sum to 1 and name the same instruments")
+        if rule.check is Check.SCHEDULE and not schedule:
+            raise ValueError("a schedule check needs a schedule")
         self.targets = dict(targets)
         self.rule = rule
         self.min_trade_eur = min_trade_eur
@@ -63,6 +66,7 @@ class TargetWeights:
         self._costs = costs
         self._spreads = spreads
         self._done: int | None = None  # the last period looked at
+        self._taken: date | None = None  # the schedule entry in force
         self._started = False
 
     # ---- fills ---------------------------------------------------------------------------
@@ -134,21 +138,26 @@ class TargetWeights:
             return self._invest(view, total)
         return []
 
-    def _latest(self, day: date) -> dict[str, float]:
-        if not self._schedule:
-            return self.targets
+    def _entry(self, day: date) -> date:
         known = [d for d in self._schedule if d <= day]
         if not known:
             raise ValueError(f"{day}: no target weights known yet")
-        return dict(self._schedule[max(known)])
+        return max(known)
+
+    def _latest(self, day: date) -> dict[str, float]:
+        return dict(self._schedule[self._entry(day)]) if self._schedule else self.targets
 
     def _retarget(self, day: date) -> None:
+        if self._schedule:
+            self._taken = self._entry(day)
         self.targets = self._latest(day)
         self.applied[day] = dict(self.targets)
 
     def _due(self, v: View, total: float) -> bool:
         if self.rule.check is Check.NONE:
             return False
+        if self.rule.check is Check.SCHEDULE:
+            return self._entry(v.day) != self._taken
         if self.rule.check is not Check.DAILY:
             p = period(self.rule, v.day)
             if p == self._done:
